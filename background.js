@@ -8,6 +8,7 @@ const MAX_CACHED_TRANSLATIONS = 300;
 const QUEUE_WAIT_LIMIT = 12000;
 const LIMIT_HISTORY_WINDOW = 120000;
 const DISABLED = { ok: false, error: "请先在扩展面板开启翻译。" };
+const AUTOMATIC_OFF = { ok: false, error: "自动来信翻译已关闭。" };
 const BUSY = { ok: false, error: "翻译请求较多，请稍后重试。" };
 
 let preparingSpeech;
@@ -77,8 +78,9 @@ function rememberTranslation(key, result) {
 async function pacedGoogleFetch(job, url, options) {
   const wait = Math.ceil(nextGoogleRequest - performance.now());
   if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
-  const { enabled } = await chrome.storage.local.get({ enabled: false });
-  if (!enabled) job.cancel.abort();
+  const { enabled, autoIncoming } = await chrome.storage.local.get({ enabled: false, autoIncoming: false });
+  if (!enabled) job.cancel.abort(DISABLED);
+  else if (!autoIncoming && !job.interactive) job.cancel.abort(AUTOMATIC_OFF);
   options.signal?.throwIfAborted();
   nextGoogleRequest = performance.now() + GOOGLE_REQUEST_GAP;
   return fetch(url, options);
@@ -88,7 +90,7 @@ async function runTranslation(job) {
   try {
     const fetcher = (url, options) => pacedGoogleFetch(job, url, options);
     const result = await translateText(job.text, job.source, job.target, fetcher, job.cancel.signal);
-    return job.cancel.signal.aborted ? DISABLED : { ok: true, ...result };
+    return job.cancel.signal.aborted ? job.cancel.signal.reason : { ok: true, ...result };
   } catch (error) {
     if (error instanceof TranslationRateLimitError) {
       const now = Date.now();
@@ -103,9 +105,9 @@ async function runTranslation(job) {
       clearTranslationQueue(result);
       // Persist only timing and retry counts so a suspended worker can resume the same wait.
       await chrome.storage.session.set({ [COOLDOWN_KEY]: cooldown }).catch(() => {});
-      return result;
+      return job.cancel.signal.aborted ? job.cancel.signal.reason : result;
     }
-    if (job.cancel.signal.aborted) return DISABLED;
+    if (job.cancel.signal.aborted) return job.cancel.signal.reason;
     return { ok: false, error: error instanceof Error ? error.message : "翻译暂不可用。" };
   }
 }
@@ -178,7 +180,7 @@ function queueTranslation({ text, source, target, priority }) {
 async function handleRequest(request, sender) {
   if (!isWhatsAppContent(sender)) return { ok: false, error: "请在 WhatsApp 网页版使用翻译。" };
   const generation = disabledGeneration;
-  const { enabled } = await chrome.storage.local.get({ enabled: false });
+  const { enabled, autoIncoming } = await chrome.storage.local.get({ enabled: false, autoIncoming: false });
   if (!enabled || generation !== disabledGeneration) return DISABLED;
   if (request.kind === "voice-ready") {
     try {
@@ -188,17 +190,32 @@ async function handleRequest(request, sender) {
       return { ok: false, error: "本地语音组件未能启动，请重开 WhatsApp 标签页后再试。" };
     }
   }
+  if (request.priority === "incoming" && !autoIncoming) return AUTOMATIC_OFF;
   await loadCooldown();
   return generation === disabledGeneration ? queueTranslation(request) : DISABLED;
 }
 
 chrome.storage.onChanged.addListener((changes, scope) => {
-  if (scope !== "local" || !changes.enabled || changes.enabled.newValue === true) return;
-  disabledGeneration++;
-  completedTranslations.clear();
-  clearTranslationQueue(DISABLED);
-  activeTranslation?.cancel.abort();
-  if (activeTranslation) translations.delete(activeTranslation.key);
+  if (scope !== "local") return;
+  if (changes.enabled && changes.enabled.newValue !== true) {
+    disabledGeneration++;
+    completedTranslations.clear();
+    clearTranslationQueue(DISABLED);
+    activeTranslation?.cancel.abort(DISABLED);
+    if (activeTranslation) translations.delete(activeTranslation.key);
+  } else if (changes.autoIncoming && changes.autoIncoming.newValue !== true) {
+    for (let index = pendingTranslations.length - 1; index >= 0; index--) {
+      const job = pendingTranslations[index];
+      if (!job.interactive) {
+        pendingTranslations.splice(index, 1);
+        finishTranslation(job, AUTOMATIC_OFF);
+      }
+    }
+    if (activeTranslation && !activeTranslation.interactive) {
+      activeTranslation.cancel.abort(AUTOMATIC_OFF);
+      translations.delete(activeTranslation.key);
+    }
+  }
 });
 
 chrome.runtime.onMessage.addListener((request, sender, respond) => {

@@ -8,23 +8,27 @@
   const directionSelector = incomingSelector + ', ' + outgoingSelector;
   const idSelector = '[data-id^="false_"], [data-id^="true_"]';
   const containerSelector = '[data-testid="msg-container"], [data-testid="message-container"]';
-  const rowSelector = directionSelector + ', ' + containerSelector + ', ' + idSelector;
+  const rowSelector = directionSelector + ', ' + containerSelector + ', ' + idSelector + ', [data-pre-plain-text]';
   const sourceSelector = '.selectable-text, [data-testid="selectable-text"], [data-testid="message-text"], [data-testid="msg-text"]';
   const plainTextSelector = '.copyable-text, [data-pre-plain-text]';
   const ignoredMessageSelector = '[data-wa-combined], .wac-voice, .quoted-mention, [data-testid="quoted-message"], ' +
     '[data-testid="msg-quote"], [data-testid="quoted-msg"], [data-testid="msg-time"], [data-testid="msg-meta"], ' +
     '[data-testid="message-status"], [data-testid="participant-name"], [data-testid="sender-name"], [data-testid="reactions"], ' +
     '[data-testid="reaction-pill"], [data-testid="link-preview"], [data-testid="file-name"], [aria-hidden="true"], ' +
-    'button, [role="button"], audio, video, svg';
+    'header, footer, [role="dialog"], [contenteditable="true"], button, [role="button"], audio, video, svg';
   const mediaSelector = 'audio, video, [data-testid="audio-play"], [data-testid="image-thumb"], ' +
     '[data-testid="media-viewer"], [data-testid="document-thumb"], [data-testid="sticker"], [data-testid="location"]';
   const messageOutputSelector = '[data-wa-combined="translation"], [data-wa-combined="translation-status"]';
+  const messageActionSelector = '[data-wa-combined="translate-message"]';
   const rateLimitLabel = '谷歌翻译暂时限流，稍后自动重试';
   const replyLanguages = ['en', 'fr', 'pt', 'ar', 'ru', 'es', 'sw', 'hi', 'tr', 'id', 'de', 'ja', 'ko'];
   const languageNames = new Intl.DisplayNames(['zh-CN'], { type: 'language' });
   const localEngine = globalThis.WaLocalTranslation;
   const cache = new Map();
+  const messageActions = new Map();
   let enabled = false;
+  let autoIncoming = false;
+  let automaticUpdates = 0;
   let active = null;
   let observer = null;
   let scheduled = 0;
@@ -54,7 +58,8 @@
   }
 
   function getRow(node) {
-    return node.closest(directionSelector) || node.querySelector(directionSelector) || node.closest(idSelector) || node;
+    return node.closest(directionSelector) || node.querySelector(directionSelector) || node.closest(idSelector) ||
+      node.closest(containerSelector) || node;
   }
 
   function messageIdentity(row) {
@@ -123,7 +128,7 @@
     const rows = [];
     for (const row of new Set(Array.from(panel.querySelectorAll(rowSelector), getRow))) {
       const identity = messageIdentity(row);
-      if (!identity.directionKnown || (identity.id && ids.has(identity.id))) continue;
+      if (identity.id && ids.has(identity.id)) continue;
       if (identity.id) ids.add(identity.id);
       rows.push({ row, identity });
     }
@@ -133,7 +138,8 @@
   }
 
   function clearPage() {
-    for (const node of document.querySelectorAll(messageOutputSelector + ', [data-wa-combined="composer"]')) node.remove();
+    for (const node of document.querySelectorAll(messageOutputSelector + ', ' + messageActionSelector + ', [data-wa-combined="composer"]')) node.remove();
+    messageActions.clear();
     active = null;
   }
 
@@ -270,7 +276,7 @@
   function targetFor(context) {
     if (context.manualTarget !== 'auto') return context.manualTarget;
     const detected = context.identityReliable && (context.newest?.result?.detected ||
-      (context.localLanguage && context.newest?.localDetected));
+      ((context.localLanguage || context.newest?.useLocalDetection) && context.newest?.localDetected));
     const code = typeof detected === 'string' ? detected.toLowerCase() : '';
     return /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(code) && code !== 'und' ? code : '';
   }
@@ -279,8 +285,8 @@
     if (!context.bar) return;
     const code = targetFor(context);
     if (context.manualTarget !== 'auto') context.bar.target.textContent = '固定回复语种 · ' + displayLanguage(code);
-    else if (!code && !context.localLanguage && Date.now() < serviceRetryUntil) context.bar.target.textContent = rateLimitLabel;
-    else if (!code && context.newest && context.newest.error && Date.now() < context.newest.retryAfter)
+    else if (!code && autoIncoming && !context.localLanguage && Date.now() < serviceRetryUntil) context.bar.target.textContent = rateLimitLabel;
+    else if (!code && autoIncoming && context.newest && context.newest.error && Date.now() < context.newest.retryAfter)
       context.bar.target.textContent = context.newest.error;
     else if (!code) context.bar.target.textContent = context.visibleIncoming === 0
       ? '当前未找到可翻译的来信，可手动选语种' : '等待识别来信，也可手动选语种';
@@ -303,8 +309,10 @@
     nextIncomingAt = Date.now() + 650;
     record.pending = true;
     const before = settingUpdates;
+    const automaticBefore = automaticUpdates;
     const mode = context.modeChange;
-    const stillCurrent = () => enabled && before === settingUpdates && context === active && mode === context.modeChange;
+    const stillCurrent = () => enabled && autoIncoming && before === settingUpdates && automaticBefore === automaticUpdates &&
+      context === active && mode === context.modeChange;
     translateForChat(context, record.text, 'zh-CN', record).then(result => {
       if (!stillCurrent()) return;
       record.result = result;
@@ -344,16 +352,46 @@
     }
   }
 
+  function renderMessageAction(context, row, node) {
+    let control = messageActions.get(row);
+    if (!control) {
+      control = own(button('译', event => {
+        if (!event.isTrusted || !sameContext(context)) return;
+        event.stopPropagation();
+        const source = readSource(row);
+        if (!source || source.node.nextSibling !== control) return;
+        const identity = messageIdentity(row);
+        globalThis.WaMessageTranslation?.open({ root: context.main, node: source.node, text: source.text,
+          keyboard: event.detail === 0, isCurrent: () => {
+            if (!enabled || active !== context || !control.isConnected || source.node.nextSibling !== control ||
+                messageIdentity(row).id !== identity.id) return false;
+            const heading = identifyHeading(context.main);
+            if (context.heading && heading && context.heading !== heading) return false;
+            const latest = readSource(row);
+            return latest?.node === source.node && latest.text === source.text;
+          } });
+      }), 'translate-message');
+      control.className = 'wac-message-translate';
+      control.setAttribute('aria-label', '翻译这条消息');
+      control.title = '将这条消息译成中文';
+      messageActions.set(row, control);
+    }
+    if (node.nextSibling !== control) node.after(control);
+  }
+
   function scanIncoming(context, view) {
     const currentRows = [];
+    const actionRows = new Set();
     for (const entry of view.rows) {
-      if (entry.identity.outgoing || (!entry.identity.id && !entry.identity.directionKnown)) continue;
       if (context.chat && entry.identity.chat && entry.identity.chat !== context.chat) {
         renderMessageOutput(entry.row, '', false);
         continue;
       }
       const source = readSource(entry.row);
       if (!source) { renderMessageOutput(entry.row, '', false); continue; }
+      renderMessageAction(context, entry.row, source.node);
+      actionRows.add(entry.row);
+      if (!entry.identity.directionKnown || entry.identity.outgoing) continue;
       const key = entry.identity.id || entry.row;
       let record = context.results.get(key);
       if (!record || record.text !== source.text) {
@@ -367,6 +405,11 @@
       }
       currentRows.push({ entry, record, source });
     }
+    for (const [row, control] of messageActions) {
+      if (actionRows.has(row)) continue;
+      control.remove();
+      messageActions.delete(row);
+    }
     const viewport = findScrollViewport(currentRows, view.main);
     const clips = new Map();
     const visible = currentRows.filter(({ source }) => inViewport(source.node, clips));
@@ -374,7 +417,8 @@
     if (!context.identityReliable) context.newest = null;
     else if ((!context.newest || nearNewest(viewport)) && visible.length) context.newest = visible[visible.length - 1].record;
     const latest = context.newest;
-    if (localEngine?.supported && latest && !latest.result && !latest.detecting) {
+    if (latest && !autoIncoming) latest.useLocalDetection = true;
+    if (localEngine && (!autoIncoming || localEngine.supported) && latest && !latest.result && !latest.detecting) {
       latest.detecting = true;
       localEngine.detect(latest.text).then(code => {
         latest.localDetected = code;
@@ -387,6 +431,7 @@
       if (previous && !Array.from(context.results.values()).includes(previous)) context.newest = null;
     }
     updateLanguage(context);
+    if (!autoIncoming) return;
     const now = Date.now();
     const availableServiceAt = context.localLanguage ? 0 : serviceRetryUntil;
     visible.reverse();
@@ -644,11 +689,28 @@
     }
   }
 
+  function configureAutomatic(value) {
+    automaticUpdates++;
+    if (autoIncoming === value) return;
+    autoIncoming = value;
+    if (!autoIncoming) {
+      window.clearTimeout(waiting);
+      waiting = 0;
+      for (const node of document.querySelectorAll(messageOutputSelector)) node.remove();
+    }
+    schedule();
+  }
+
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes.enabled) configure(changes.enabled.newValue === true);
+    if (area !== 'local') return;
+    if (changes.autoIncoming) configureAutomatic(changes.autoIncoming.newValue === true);
+    if (changes.enabled) configure(changes.enabled.newValue === true);
   });
   const initial = settingUpdates;
-  chrome.storage.local.get({ enabled: false }, settings => {
-    if (initial === settingUpdates && !chrome.runtime.lastError) configure(settings.enabled === true);
+  const initialAutomatic = automaticUpdates;
+  chrome.storage.local.get({ enabled: false, autoIncoming: false }, settings => {
+    if (chrome.runtime.lastError) return;
+    if (initialAutomatic === automaticUpdates) configureAutomatic(settings.autoIncoming === true);
+    if (initial === settingUpdates) configure(settings.enabled === true);
   });
 }());

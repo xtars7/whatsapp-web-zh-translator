@@ -1,0 +1,129 @@
+.wac-selection {
+  --wacs-paper: #fafdff;
+  --wacs-ink: #223144;
+  --wacs-muted: #56667a;
+  --wacs-edge: #d3dfec;
+  --wacs-action: #235684;
+  --wacs-hover: #eaf2fb;
+  position: fixed;
+  z-index: 2147483646;
+  box-sizing: border-box;
+  color: var(--wacs-ink);
+  font: 13px/1.45 system-ui, sans-serif;
+  overflow: auto;
+  user-select: text;
+}
+
+.wac-selection [hidden],
+.wac-selection[hidden] {
+  display: none !important;
+}
+
+.wac-selection button,
+.wac-selection a {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  padding: 5px 9px;
+  border: 1px solid var(--wacs-edge);
+  border-radius: 6px;
+  background: var(--wacs-paper);
+  color: var(--wacs-action);
+  cursor: pointer;
+  font: inherit;
+  text-decoration: none;
+}
+
+.wac-selection button:hover,
+.wac-selection a:hover {
+  background: var(--wacs-hover);
+}
+
+.wac-selection button:focus-visible,
+.wac-selection a:focus-visible {
+  outline: 2px solid var(--wacs-action);
+  outline-offset: -2px;
+}
+
+.wac-selection .wac-selection-offer {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 18px;
+  background: #24384e;
+  color: #fff;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.wac-selection .wac-selection-offer:hover {
+  background: #365476;
+}
+
+.wac-selection .wac-selection-offer:focus-visible {
+  outline-color: #b4d9ff;
+}
+
+.wac-selection-card {
+  width: 310px;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 9px 10px 10px;
+  border: 1px solid var(--wacs-edge);
+  border-radius: 9px;
+  background: var(--wacs-paper);
+}
+
+.wac-selection-header,
+.wac-selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.wac-selection-header {
+  justify-content: space-between;
+}
+
+.wac-selection .wac-selection-close {
+  padding: 0 7px 2px;
+  border-color: transparent;
+  color: var(--wacs-muted);
+  font-size: 18px;
+  line-height: 1.2;
+}
+
+.wac-selection-status {
+  margin: 5px 0 0;
+  color: var(--wacs-muted);
+  overflow-wrap: anywhere;
+}
+
+.wac-selection-status:empty,
+.wac-selection-actions:not(:has(:not([hidden]))) {
+  display: none;
+}
+
+.wac-selection-result {
+  max-height: min(210px, 40vh);
+  padding: 7px 0 2px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.wac-selection-actions {
+  margin-top: 7px;
+}
+
+body.dark .wac-selection,
+[data-theme="dark"] .wac-selection {
+  --wacs-paper: #202d3c;
+  --wacs-ink: #e7f0fc;
+  --wacs-muted: #b8c7d8;
+  --wacs-edge: #495d74;
+  --wacs-action: #b2d7fb;
+  --wacs-hover: #2b4058;
+  color-scheme: dark;
+}

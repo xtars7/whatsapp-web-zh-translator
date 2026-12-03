@@ -10,8 +10,9 @@
 <body>
   <h1>WhatsApp 网页翻译</h1>
   <label class="switch"><input id="enabled" type="checkbox" disabled> 在 WhatsApp Web 启用翻译</label>
-  <p>开启后自动翻译来信。回复由你预览确认。语音需点击该条消息的「语音翻译」。</p>
-  <p class="privacy">语音在浏览器内转写。默认用 Google 翻译。可在聊天页开启浏览器本地翻译。</p>
+  <p>点文字消息旁的「译」翻译整条。只翻一部分时，选中文字后点「译成中文」。</p>
+  <label class="switch optional"><input id="autoIncoming" type="checkbox" disabled> 自动翻译可见来信</label>
+  <p class="privacy">点击消息按钮和划词翻译都使用 Google。语音在浏览器内转写。</p>
   <p id="status" role="status">正在读取设置…</p>
 </body>
 </html>

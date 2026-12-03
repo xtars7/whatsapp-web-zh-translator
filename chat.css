@@ -34,6 +34,39 @@
   font-size: 12px;
 }
 
+.wac-message-translate {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 23px;
+  height: 21px;
+  margin-inline-start: 5px;
+  padding: 0 4px;
+  border: 1px solid #b9d8cb;
+  border-radius: 5px;
+  background: #f6fbf8;
+  color: #176b5c;
+  font: 600 12px/1 system-ui, sans-serif;
+  vertical-align: middle;
+  cursor: pointer;
+  user-select: none;
+}
+
+.wac-message-translate:hover { background: #e4f4eb; }
+.wac-message-translate:focus-visible { outline: 2px solid #176b5c; outline-offset: 2px; }
+
+body.dark .wac-message-translate,
+[data-theme="dark"] .wac-message-translate {
+  border-color: #426f61;
+  background: #223d34;
+  color: #a1ead2;
+}
+
+body.dark .wac-message-translate:hover,
+[data-theme="dark"] .wac-message-translate:hover { background: #315448; }
+
 .wac-composer {
   flex: 0 0 auto;
   box-sizing: border-box;
