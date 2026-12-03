@@ -3,18 +3,37 @@
 
   const extensionMark = 'data-wa-combined';
   const maximumTextLength = 6000;
-  const directionSelector = '.message-in, .message-out, [data-testid="incoming-message"], [data-testid="outgoing-message"]';
-  const rowSelector = directionSelector + ', [data-testid="msg-container"], div[data-id^="false_"], div[data-id^="true_"]';
-  const sourceSelector = '.selectable-text.copyable-text, .selectable-text, [data-testid="selectable-text"]';
+  const incomingSelector = '.message-in, [data-testid="incoming-message"]';
+  const outgoingSelector = '.message-out, [data-testid="outgoing-message"]';
+  const directionSelector = incomingSelector + ', ' + outgoingSelector;
+  const idSelector = '[data-id^="false_"], [data-id^="true_"]';
+  const containerSelector = '[data-testid="msg-container"], [data-testid="message-container"]';
+  const rowSelector = directionSelector + ', ' + containerSelector + ', ' + idSelector;
+  const sourceSelector = '.selectable-text, [data-testid="selectable-text"], [data-testid="message-text"], [data-testid="msg-text"]';
+  const plainTextSelector = '.copyable-text, [data-pre-plain-text]';
+  const ignoredMessageSelector = '[data-wa-combined], .wac-voice, .quoted-mention, [data-testid="quoted-message"], ' +
+    '[data-testid="msg-quote"], [data-testid="quoted-msg"], [data-testid="msg-time"], [data-testid="msg-meta"], ' +
+    '[data-testid="message-status"], [data-testid="participant-name"], [data-testid="sender-name"], [data-testid="reactions"], ' +
+    '[data-testid="reaction-pill"], [data-testid="link-preview"], [data-testid="file-name"], [aria-hidden="true"], ' +
+    'button, [role="button"], audio, video, svg';
+  const mediaSelector = 'audio, video, [data-testid="audio-play"], [data-testid="image-thumb"], ' +
+    '[data-testid="media-viewer"], [data-testid="document-thumb"], [data-testid="sticker"], [data-testid="location"]';
+  const messageOutputSelector = '[data-wa-combined="translation"], [data-wa-combined="translation-status"]';
+  const rateLimitLabel = '谷歌翻译暂时限流，稍后自动重试';
   const replyLanguages = ['en', 'fr', 'pt', 'ar', 'ru', 'es', 'sw', 'hi', 'tr', 'id', 'de', 'ja', 'ko'];
   const languageNames = new Intl.DisplayNames(['zh-CN'], { type: 'language' });
+  const localEngine = globalThis.WaLocalTranslation;
   const cache = new Map();
   let enabled = false;
   let active = null;
   let observer = null;
   let scheduled = 0;
   let poll = 0;
-  let inProgress = 0;
+  let incomingInFlight = false;
+  let nextIncomingAt = 0;
+  let serviceRetryUntil = 0;
+  let waiting = 0;
+  let waitingUntil = 0;
   let settingUpdates = 0;
 
   function element(tag, text, className) {
@@ -35,28 +54,58 @@
   }
 
   function getRow(node) {
-    return node.closest(directionSelector) || node.querySelector(directionSelector) || node.closest('[data-id]') || node;
+    return node.closest(directionSelector) || node.querySelector(directionSelector) || node.closest(idSelector) || node;
   }
 
   function messageIdentity(row) {
-    const identityNode = row.closest('[data-id]');
-    const raw = identityNode && identityNode.getAttribute('data-id');
+    const incoming = row.matches(incomingSelector);
+    const outgoing = row.matches(outgoingSelector);
+    const outer = row.closest(idSelector);
+    const inner = findMessageElement(row, idSelector);
+    const primary = outer || inner;
+    const raw = primary && primary.getAttribute('data-id');
     const match = raw && /^(true|false)_([^_\s]+@[^_\s]+)_.+$/i.exec(raw);
-    if (match) return { id: raw, chat: match[2], outgoing: match[1].toLowerCase() === 'true' };
-    return { id: '', chat: '', outgoing: row.matches('.message-out, [data-testid="outgoing-message"]'), directionKnown: row.matches(directionSelector) };
+    if (match) {
+      const sent = match[1].toLowerCase() === 'true';
+      if ((incoming && sent) || (outgoing && !sent)) return { id: '', chat: '', outgoing: true, directionKnown: false };
+      return { id: raw, chat: match[2], outgoing: sent, directionKnown: true };
+    }
+    return { id: '', chat: '', outgoing, directionKnown: incoming || outgoing };
+  }
+
+  function findMessageElement(row, selector) {
+    if (row.matches(selector) && !row.closest(ignoredMessageSelector)) return row;
+    return Array.from(row.querySelectorAll(selector)).find(node => !node.closest(ignoredMessageSelector)) || null;
+  }
+
+  function extractMessageText(source) {
+    const clone = source.cloneNode(true);
+    for (const node of clone.querySelectorAll(ignoredMessageSelector)) node.remove();
+    for (const lineBreak of clone.querySelectorAll('br')) lineBreak.replaceWith(document.createTextNode('\n'));
+    for (const picture of clone.querySelectorAll('img[alt]')) picture.replaceWith(document.createTextNode(picture.alt));
+    return clone.textContent.trim();
   }
 
   function readSource(row) {
-    const source = Array.from(row.querySelectorAll(sourceSelector)).find(node => !node.closest(
-      '[data-testid="quoted-message"], [data-testid="msg-quote"], .quoted-mention, [data-wa-combined]'));
+    if (row.closest(ignoredMessageSelector)) return null;
+    let source = findMessageElement(row, sourceSelector);
+    let directText = '';
+    if (!source) {
+      const container = findMessageElement(row, containerSelector) || row;
+      if (container.querySelector(mediaSelector)) return null;
+      source = findMessageElement(container, plainTextSelector);
+      if (!source && container.matches(containerSelector)) {
+        source = findMessageElement(container, 'span[dir="auto"], span[dir="ltr"], span[dir="rtl"]');
+        if (!source) {
+          directText = Array.from(container.childNodes).filter(node => node.nodeType === Node.TEXT_NODE)
+            .map(node => node.textContent).join('').trim();
+          if (directText) source = container;
+        }
+      }
+    }
     if (!source) return null;
-    const clone = source.cloneNode(true);
-    for (const node of clone.querySelectorAll('[data-testid="msg-time"], [data-testid="quoted-message"], [data-wa-combined]')) node.remove();
-    for (const lineBreak of clone.querySelectorAll('br')) lineBreak.replaceWith(document.createTextNode('\n'));
-    for (const picture of clone.querySelectorAll('img[alt]')) picture.replaceWith(document.createTextNode(picture.alt));
-    const text = clone.textContent.trim();
-    if (!text || !/\p{L}/u.test(text)) return null;
-    return { text };
+    const text = directText || extractMessageText(source);
+    return /\p{L}/u.test(text) ? { node: source, text } : null;
   }
 
   function identifyHeading(main) {
@@ -69,22 +118,22 @@
     if (!main) return null;
     const footer = main.querySelector('footer');
     const editor = footer && footer.querySelector('[contenteditable="true"][role="textbox"], [contenteditable="true"][data-tab], [contenteditable="true"]');
-    if (!editor || !editor.isContentEditable) return null;
     const panel = main.querySelector('[data-testid="conversation-panel-messages"]') || main.querySelector('[data-testid="msg-page"]') || main;
     const ids = new Set();
     const rows = [];
     for (const row of new Set(Array.from(panel.querySelectorAll(rowSelector), getRow))) {
       const identity = messageIdentity(row);
-      if (identity.id && ids.has(identity.id)) continue;
+      if (!identity.directionKnown || (identity.id && ids.has(identity.id))) continue;
       if (identity.id) ids.add(identity.id);
       rows.push({ row, identity });
     }
     const latestKnown = rows.slice().reverse().find(entry => entry.identity.chat);
-    return { main, panel, footer, editor, rows, chat: latestKnown ? latestKnown.identity.chat : '', heading: identifyHeading(main) };
+    return { main, panel, footer, editor: editor?.isContentEditable ? editor : null,
+      rows, chat: latestKnown ? latestKnown.identity.chat : '', heading: identifyHeading(main) };
   }
 
   function clearPage() {
-    for (const node of document.querySelectorAll('[data-wa-combined="translation"], [data-wa-combined="composer"]')) node.remove();
+    for (const node of document.querySelectorAll(messageOutputSelector + ', [data-wa-combined="composer"]')) node.remove();
     active = null;
   }
 
@@ -97,7 +146,8 @@
       const oldChat = changedHeading && !changedChat && active.chat ? active.chat : '';
       clearPage();
       active = { main: view.main, chat: view.chat, heading: view.heading, panel: view.panel, footer: null,
-        bar: null, newest: null, results: new Map(), manualTarget: 'auto', preview: null, waitForChat: oldChat };
+        bar: null, newest: null, results: new Map(), manualTarget: 'auto', preview: null, waitForChat: oldChat,
+        localLanguage: '', modeChange: 0 };
     }
     if (active.waitForChat) {
       // WhatsApp can replace the heading before replacing the previous chat's message rows.
@@ -111,22 +161,60 @@
     return active;
   }
 
-  function scrollViewport(entry, panel) {
-    let node = entry ? entry.row.parentElement : panel;
-    while (node) {
-      const overflow = getComputedStyle(node).overflowY;
-      if ((overflow === 'scroll' || overflow === 'auto') && node.clientHeight > 0) return node;
-      if (node === panel || node.id === 'main') break;
+  function findScrollViewport(rows, main) {
+    if (!rows.length) return null;
+    const first = rows[0].source.node;
+    let node = rows[rows.length - 1].source.node.parentElement;
+    while (node && main.contains(node)) {
+      const style = getComputedStyle(node);
+      if ((style.overflowY === 'scroll' || style.overflowY === 'auto') && node.clientHeight > 0 &&
+          node.contains(first) && node.scrollHeight > node.clientHeight + 1) return node;
       node = node.parentElement;
     }
-    return panel;
+    return null;
   }
 
-  function inViewport(row, viewport) {
-    const visible = viewport.getBoundingClientRect();
-    const bounds = row.getBoundingClientRect();
-    return bounds.height > 0 && bounds.bottom > Math.max(0, visible.top) &&
-      bounds.top < Math.min(innerHeight, visible.bottom);
+  function nearNewest(viewport) {
+    if (!viewport) return true;
+    if (getComputedStyle(viewport).flexDirection === 'column-reverse') return viewport.scrollTop > -100;
+    return viewport.scrollHeight - viewport.clientHeight - Math.max(0, viewport.scrollTop) < 100;
+  }
+
+  function clippedBounds(node, clips) {
+    if (!node) return { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+    if (clips.has(node)) return clips.get(node);
+    let bounds = clippedBounds(node.parentElement, clips);
+    const style = getComputedStyle(node);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' ||
+        style.contentVisibility === 'hidden') bounds = null;
+    else if (bounds && node !== document.body && node !== document.documentElement && style.display !== 'contents') {
+      const clipX = /^(auto|scroll|hidden|clip|overlay)$/.test(style.overflowX);
+      const clipY = /^(auto|scroll|hidden|clip|overlay)$/.test(style.overflowY);
+      if (clipX || clipY) {
+        const rect = node.getBoundingClientRect();
+        bounds = {
+          left: clipX ? Math.max(bounds.left, rect.left) : bounds.left,
+          right: clipX ? Math.min(bounds.right, rect.right) : bounds.right,
+          top: clipY ? Math.max(bounds.top, rect.top) : bounds.top,
+          bottom: clipY ? Math.min(bounds.bottom, rect.bottom) : bounds.bottom
+        };
+      }
+    }
+    clips.set(node, bounds);
+    return bounds;
+  }
+
+  function inViewport(source, clips) {
+    const bounds = clippedBounds(source, clips);
+    if (!bounds || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return false;
+    let rectangles = source.getClientRects();
+    if (!rectangles.length) {
+      const range = document.createRange();
+      range.selectNodeContents(source);
+      rectangles = range.getClientRects();
+    }
+    return Array.from(rectangles).some(rect => rect.width > 0 && rect.height > 0 &&
+      rect.right > bounds.left && rect.left < bounds.right && rect.bottom > bounds.top && rect.top < bounds.bottom);
   }
 
   function noTranslationNeeded(text) {
@@ -135,23 +223,35 @@
     return letters.length > 0 && han.length / letters.length > 0.85 && !/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text);
   }
 
-  function renderTranslation(row, translation) {
-    let output = Array.from(row.children).find(item => item.getAttribute(extensionMark) === 'translation');
+  function renderMessageOutput(row, text, status) {
+    let output = Array.from(row.children).find(item => item.matches(messageOutputSelector));
+    if (!text) { if (output) output.remove(); return; }
     if (!output) {
-      output = own(element('div', '', 'wac-translation'), 'translation');
+      output = element('div');
       output.lang = 'zh-CN';
       row.append(output);
     }
-    if (output.textContent !== translation) output.textContent = translation;
+    const marker = status ? 'translation-status' : 'translation';
+    if (output.getAttribute(extensionMark) !== marker) own(output, marker);
+    const className = status ? 'wac-translation wac-translation-status' : 'wac-translation';
+    if (output.className !== className) output.className = className;
+    if (output.textContent !== text) output.textContent = text;
   }
 
-  function requestTranslation(text, source, target) {
+  function requestTranslation(text, source, target, priority) {
     return new Promise((resolve, reject) => {
-      chrome.runtime.sendMessage({ kind: 'translate', text, source, target }, (response) => {
+      const request = { kind: 'translate', text, source, target };
+      if (priority) request.priority = priority;
+      chrome.runtime.sendMessage(request, (response) => {
         if (chrome.runtime.lastError) { reject(new Error('扩展连接已断开，请刷新 WhatsApp 网页。')); return; }
         if (!response || !response.ok) {
           const error = new Error(response && response.error || '翻译服务暂不可用。');
-          if (Number.isFinite(response?.retryAfter)) error.retryAfter = response.retryAfter;
+          const deadline = Number.isFinite(response?.retryAfter) ? response.retryAfter : 0;
+          if (response?.rateLimited === true || deadline > Date.now()) {
+            error.rateLimited = true;
+            error.retryAfter = deadline > 0 ? deadline : Date.now() + 45000;
+            serviceRetryUntil = Math.max(serviceRetryUntil, error.retryAfter);
+          }
           reject(error);
           return;
         }
@@ -169,7 +269,8 @@
 
   function targetFor(context) {
     if (context.manualTarget !== 'auto') return context.manualTarget;
-    const detected = context.identityReliable && context.newest && context.newest.result && context.newest.result.detected;
+    const detected = context.identityReliable && (context.newest?.result?.detected ||
+      (context.localLanguage && context.newest?.localDetected));
     const code = typeof detected === 'string' ? detected.toLowerCase() : '';
     return /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(code) && code !== 'und' ? code : '';
   }
@@ -178,47 +279,85 @@
     if (!context.bar) return;
     const code = targetFor(context);
     if (context.manualTarget !== 'auto') context.bar.target.textContent = '固定回复语种 · ' + displayLanguage(code);
-    else if (context.newest && context.newest.error && Date.now() < context.newest.retryAfter)
+    else if (!code && !context.localLanguage && Date.now() < serviceRetryUntil) context.bar.target.textContent = rateLimitLabel;
+    else if (!code && context.newest && context.newest.error && Date.now() < context.newest.retryAfter)
       context.bar.target.textContent = context.newest.error;
-    else if (!code) context.bar.target.textContent = '等待识别来信，也可手动选语种';
+    else if (!code) context.bar.target.textContent = context.visibleIncoming === 0
+      ? '当前未找到可翻译的来信，可手动选语种' : '等待识别来信，也可手动选语种';
     else context.bar.target.textContent = '回复语种 · ' + displayLanguage(code);
   }
 
-  function startIncoming(context, entry, record) {
-    inProgress++;
+  async function translateForChat(context, text, target, record) {
+    const localLanguage = context.localLanguage;
+    if (!localLanguage) return requestTranslation(text, 'auto', target, record ? 'incoming' : undefined);
+    const source = record ? (record.localDetected || await localEngine.detect(text) || localLanguage) : 'zh';
+    const result = await localEngine.translate(text, source, target);
+    if (result) return result;
+    const error = new Error('这条消息的本地语言包未就绪，可切回 Google 或选择对应语言重新准备。');
+    error.localUnavailable = true;
+    throw error;
+  }
+
+  function startIncoming(context, record) {
+    incomingInFlight = true;
+    nextIncomingAt = Date.now() + 650;
     record.pending = true;
     const before = settingUpdates;
-    requestTranslation(record.text, 'auto', 'zh-CN').then(result => {
-      if (before !== settingUpdates || !sameContext(context)) return;
+    const mode = context.modeChange;
+    const stillCurrent = () => enabled && before === settingUpdates && context === active && mode === context.modeChange;
+    translateForChat(context, record.text, 'zh-CN', record).then(result => {
+      if (!stillCurrent()) return;
       record.result = result;
-      remember(record.text, result);
-      if (entry.row.isConnected && readSource(entry.row)?.text === record.text && result.text.trim() !== record.text)
-        renderTranslation(entry.row, result.text);
-      updateLanguage(context);
+      record.error = '';
+      record.retryAfter = 0;
+      if (!context.localLanguage) remember(record.text, result);
+      if (sameContext(context)) updateLanguage(context);
     }).catch(error => {
-      if (!sameContext(context)) return;
-      record.error = error.message;
-      record.retryAfter = Math.max(Date.now() + 18000, error.retryAfter || 0);
-      if (context.newest === record) updateLanguage(context);
+      if (!stillCurrent()) return;
+      if (!error.rateLimited) {
+        record.error = error.message;
+        record.localUnavailable = error.localUnavailable;
+        record.retryAfter = error.localUnavailable ? Infinity : Date.now() + 18000;
+      }
     }).finally(() => {
       record.pending = false;
-      inProgress--;
+      incomingInFlight = false;
       schedule();
     });
   }
 
+  function renderIncomingStatus(row, record, now, limited) {
+    if (record.result) {
+      renderMessageOutput(row, record.result.text.trim() === record.text ? '' : record.result.text, false);
+      return;
+    }
+    if (record.retryAfter === Infinity) {
+      renderMessageOutput(row, record.error, true);
+    } else if (limited) {
+      renderMessageOutput(row, rateLimitLabel, true);
+    } else if (record.pending) {
+      renderMessageOutput(row, '正在翻译…', true);
+    } else if (now < (record.retryAfter || 0)) {
+      renderMessageOutput(row, '来信暂未译出，稍后自动重试', true);
+    } else {
+      renderMessageOutput(row, '', false);
+    }
+  }
+
   function scanIncoming(context, view) {
-    const viewport = scrollViewport(view.rows[view.rows.length - 1], view.panel);
     const currentRows = [];
     for (const entry of view.rows) {
       if (entry.identity.outgoing || (!entry.identity.id && !entry.identity.directionKnown)) continue;
-      if (context.chat && entry.identity.chat && entry.identity.chat !== context.chat) continue;
+      if (context.chat && entry.identity.chat && entry.identity.chat !== context.chat) {
+        renderMessageOutput(entry.row, '', false);
+        continue;
+      }
       const source = readSource(entry.row);
-      if (!source) continue;
+      if (!source) { renderMessageOutput(entry.row, '', false); continue; }
       const key = entry.identity.id || entry.row;
       let record = context.results.get(key);
       if (!record || record.text !== source.text) {
-        if (record) Array.from(entry.row.children).filter(node => node.getAttribute(extensionMark) === 'translation').forEach(node => node.remove());
+        if (record) renderMessageOutput(entry.row, '', false);
         record = { text: source.text, result: noTranslationNeeded(source.text) ? { text: source.text, detected: 'zh-CN' } : cache.get(source.text) };
         if (source.text.length > maximumTextLength && !record.result) {
           record.error = '该条来信过长，无法自动翻译。';
@@ -226,22 +365,42 @@
         }
         context.results.set(key, record);
       }
-      currentRows.push({ entry, record });
+      currentRows.push({ entry, record, source });
     }
-    const remaining = viewport.scrollHeight - viewport.clientHeight - Math.max(0, viewport.scrollTop);
+    const viewport = findScrollViewport(currentRows, view.main);
+    const clips = new Map();
+    const visible = currentRows.filter(({ source }) => inViewport(source.node, clips));
+    context.visibleIncoming = visible.length;
     if (!context.identityReliable) context.newest = null;
-    else if ((!context.newest || remaining < 100) && currentRows.length) context.newest = currentRows[currentRows.length - 1].record;
+    else if ((!context.newest || nearNewest(viewport)) && visible.length) context.newest = visible[visible.length - 1].record;
+    const latest = context.newest;
+    if (localEngine?.supported && latest && !latest.result && !latest.detecting) {
+      latest.detecting = true;
+      localEngine.detect(latest.text).then(code => {
+        latest.localDetected = code;
+        if (active === context && context.newest === latest) updateLanguage(context);
+      });
+    }
     if (context.results.size > 500) {
       const previous = context.newest;
       context.results = new Map(currentRows.map(({ entry, record }) => [entry.identity.id || entry.row, record]));
       if (previous && !Array.from(context.results.values()).includes(previous)) context.newest = null;
     }
     updateLanguage(context);
-    for (const { entry, record } of currentRows.reverse()) {
-      if (record.result && record.result.text.trim() !== record.text) renderTranslation(entry.row, record.result.text);
-      else if (!record.result && !record.pending && Date.now() >= (record.retryAfter || 0) && inProgress < 2 &&
-          inViewport(entry.row, viewport)) startIncoming(context, entry, record);
+    const now = Date.now();
+    const availableServiceAt = context.localLanguage ? 0 : serviceRetryUntil;
+    visible.reverse();
+    if (!incomingInFlight) {
+      let wakeAt = Infinity;
+      for (const { record } of visible) {
+        if (record.result || record.pending) continue;
+        const availableAt = Math.max(availableServiceAt, nextIncomingAt, record.retryAfter || 0);
+        if (availableAt <= now) { startIncoming(context, record); break; }
+        wakeAt = Math.min(wakeAt, availableAt);
+      }
+      if (!incomingInFlight && Number.isFinite(wakeAt)) wakeWhenAvailable(wakeAt);
     }
+    for (const { entry, record } of visible) renderIncomingStatus(entry.row, record, now, now < availableServiceAt);
   }
 
   function readDraft(editor) { return editor.innerText.replace(/\u00a0/g, ' ').trim(); }
@@ -255,15 +414,62 @@
 
   function sameContext(context) { return enabled && !document.hidden && currentView(readView()) === context; }
 
+  if (localEngine) localEngine.isPreferred = () => Boolean(active?.localLanguage && currentView(readView())?.localLanguage);
+
+  function switchMode(context, language) {
+    context.localLanguage = language;
+    context.modeChange++;
+    nextIncomingAt = 0;
+    for (const record of context.results.values()) {
+      if (record.retryAfter !== Infinity || record.localUnavailable) {
+        record.retryAfter = 0;
+        record.error = '';
+        record.localUnavailable = false;
+      }
+    }
+    updateLanguage(context);
+    schedule();
+  }
+
+  async function toggleLocal(context) {
+    if (!sameContext(context) || !context.bar || context.bar.local.disabled) return;
+    if (context.localLanguage) {
+      switchMode(context, '');
+      context.bar.local.textContent = '本地翻译';
+      context.bar.error.textContent = '当前会话已切回 Google 翻译。';
+      return;
+    }
+    const language = targetFor(context) || context.newest?.localDetected;
+    if (!language || /^zh(?:-cn)?$/i.test(language)) {
+      context.bar.error.textContent = '请先从下拉框选择要准备的外语，再点「本地翻译」。';
+      return;
+    }
+    const bar = context.bar;
+    bar.local.disabled = true;
+    const report = progress => {
+      if (active === context && context.bar === bar) bar.error.textContent = `正在准备${displayLanguage(language)}语言包 ${progress}%`;
+    };
+    try {
+      const ready = await localEngine.prepare(language, report);
+      if (!sameContext(context) || context.bar !== bar) return;
+      switchMode(context, ready);
+      bar.local.textContent = '切回 Google';
+      bar.error.textContent = '当前会话使用浏览器本地翻译。';
+    } catch (error) {
+      if (sameContext(context) && context.bar === bar) bar.error.textContent = error.message;
+    } finally {
+      bar.local.disabled = false;
+    }
+  }
+
   async function translateDraft(context) {
     if (!sameContext(context) || !context.bar || context.bar.translate.disabled) return;
     const view = readView();
-    if (!view || view.footer !== context.footer) return;
+    if (!view?.editor || view.footer !== context.footer) return;
     const text = readDraft(view.editor);
     const bar = context.bar;
     const target = targetFor(context);
-    context.preview = null;
-    bar.preview.hidden = true;
+    const mode = context.modeChange;
     bar.error.textContent = '';
     if (!text) { bar.error.textContent = '请先在 WhatsApp 输入框写中文。'; view.editor.focus(); return; }
     if (text.length > maximumTextLength) { bar.error.textContent = '草稿过长，请分段翻译。'; return; }
@@ -275,10 +481,11 @@
     bar.translate.disabled = true;
     bar.error.textContent = '正在译为' + displayLanguage(target) + '…';
     try {
-      const result = await requestTranslation(text, 'zh', target);
+      const result = await translateForChat(context, text, target);
       if (!sameContext(context)) return;
       const latest = readView();
-      if (!latest || readDraft(latest.editor) !== text || targetFor(context) !== target) {
+      if (!latest || context.bar !== bar || latest.editor !== view.editor ||
+          readDraft(latest.editor) !== text || targetFor(context) !== target || context.modeChange !== mode) {
         bar.error.textContent = '草稿或目标语言已更新，请重新翻译。';
         return;
       }
@@ -343,7 +550,11 @@
     const target = element('span', '', 'wac-target');
     const error = element('span', '', 'wac-feedback');
     error.setAttribute('role', 'status');
-    row.append(translate, language, target, error);
+    const local = localEngine?.supported
+      ? button(context.localLanguage ? '切回 Google' : '本地翻译', () => toggleLocal(context)) : null;
+    row.append(translate, language);
+    if (local) row.append(local);
+    row.append(target, error);
     const preview = element('div', '', 'wac-preview');
     preview.hidden = true;
     const editor = element('textarea');
@@ -356,7 +567,7 @@
     structure.append(row, preview);
     footer.before(structure);
     context.footer = footer;
-    context.bar = { root: structure, translate, target, error, preview, editor };
+    context.bar = { root: structure, translate, local, target, error, preview, editor };
     updateLanguage(context);
   }
 
@@ -373,13 +584,27 @@
     const view = readView();
     const context = currentView(view);
     if (!context) return;
-    installComposer(context, view.footer);
+    if (view.editor) installComposer(context, view.footer);
+    else if (context.bar) {
+      context.bar.root.remove();
+      context.bar = context.footer = context.preview = null;
+    }
     scanIncoming(context, view);
   }
 
   function schedule() {
     if (!enabled || scheduled) return;
     scheduled = window.setTimeout(() => { scheduled = 0; scan(); }, 140);
+  }
+
+  function wakeWhenAvailable(time) {
+    if (!enabled || document.hidden || (waiting && waitingUntil <= time)) return;
+    window.clearTimeout(waiting);
+    waitingUntil = time;
+    waiting = window.setTimeout(() => {
+      waiting = 0;
+      schedule();
+    }, Math.min(2147483647, Math.max(0, time - Date.now())));
   }
 
   function externalMutation(record) {
@@ -408,6 +633,8 @@
       observer = null;
       window.clearInterval(poll);
       window.clearTimeout(scheduled);
+      window.clearTimeout(waiting);
+      waiting = 0;
       scheduled = 0;
       document.removeEventListener('scroll', schedule, true);
       document.removeEventListener('keydown', onKeyboard, true);

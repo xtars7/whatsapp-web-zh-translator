@@ -158,7 +158,8 @@
       if (current(active)) return status(state, '正在翻译另一条语音。');
       active.abort.abort();
     }
-    const task = { state, abort: new AbortController() };
+    const localEngine = globalThis.WaLocalTranslation;
+    const task = { state, abort: new AbortController(), local: localEngine?.isPreferred?.() };
     active = task;
     state.button.disabled = true;
     state.panel.setAttribute('aria-busy', 'true');
@@ -176,7 +177,16 @@
       status(state, '正在翻译成中文…');
       const source = typeof state.detected === 'string' && /^[a-z]{2}(?:-[a-z]{2,4})?$/i.test(state.detected)
         ? state.detected : 'auto';
-      const reply = await chrome.runtime.sendMessage({ kind: 'translate', text: state.transcript, source, target: 'zh-CN' });
+      let reply;
+      if (task.local || localEngine?.isPreferred?.()) {
+        reply = await localEngine.translate(state.transcript, source, 'zh-CN');
+        if (!reply) throw new Error('这条语音的本地语言包未就绪，可在回复栏准备对应语言。');
+      } else {
+        reply = await chrome.runtime.sendMessage({ kind: 'translate', text: state.transcript, source, target: 'zh-CN' });
+        if (current(task) && reply?.rateLimited && localEngine) {
+          reply = await localEngine.translate(state.transcript, source, 'zh-CN') || reply;
+        }
+      }
       if (!current(task)) return;
       if (!reply?.ok || typeof reply.text !== 'string' || !reply.text.trim()) {
         throw new Error(reply?.error || '未收到中文译文，请重试。');

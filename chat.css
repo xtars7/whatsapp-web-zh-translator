@@ -4,6 +4,7 @@
   --wac-ink: #203d35;
   --wac-accent: #176b5c;
   --wac-edge: #b7dbcc;
+  --wac-status: #556761;
   --wac-control: #fff;
   color: var(--wac-ink);
 }
@@ -23,6 +24,14 @@
   line-height: 1.5;
   font-size: 13px;
   user-select: text;
+}
+
+.wac-translation-status {
+  padding-block: 2px;
+  border-inline-start-color: var(--wac-edge);
+  background: transparent;
+  color: var(--wac-status);
+  font-size: 12px;
 }
 
 .wac-composer {
@@ -96,6 +105,7 @@ body.dark .wac-translation {
   --wac-ink: #e3f5ef;
   --wac-accent: #97ddc7;
   --wac-edge: #386556;
+  --wac-status: #bed0c9;
   --wac-control: #162b25;
   color-scheme: dark;
 }

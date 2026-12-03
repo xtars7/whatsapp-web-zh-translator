@@ -1,5 +1,23 @@
 export const MAX_TEXT = 6000;
 const MAX_ENCODED_CHUNK = 4900;
+const GOOGLE_CHUNK_TIMEOUT = 10000;
+const MULTI_CHUNK_TIMEOUT = 25000;
+
+export class TranslationRateLimitError extends Error {
+  constructor(retryAfter) {
+    super("Google 翻译暂时限流，请稍后重试。");
+    this.retryAfter = retryAfter;
+  }
+}
+
+function retryDeadline(header, now) {
+  const value = header?.trim();
+  if (!value) return undefined;
+  if (/^\d+$/.test(value)) return Math.min(now + Number(value) * 1000, Number.MAX_SAFE_INTEGER);
+  if (!/[a-z]{3}.*\d\d:\d\d:\d\d/i.test(value)) return undefined;
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? date : undefined;
+}
 
 export function maskContactDetails(text) {
   const originals = [];
@@ -50,7 +68,7 @@ function splitQuery(text) {
   return chunks;
 }
 
-async function translateChunk(text, source, target, fetcher, signal) {
+async function translateChunk(text, source, target, fetcher, cancellation) {
   const url = new URL("https://translate.googleapis.com/translate_a/single");
   url.search = new URLSearchParams({
     client: "gtx",
@@ -62,25 +80,27 @@ async function translateChunk(text, source, target, fetcher, signal) {
 
   let response;
   try {
+    const timeout = AbortSignal.timeout(GOOGLE_CHUNK_TIMEOUT);
     response = await fetcher(url, {
       credentials: "omit",
       cache: "no-store",
       redirect: "error",
       referrerPolicy: "no-referrer",
-      signal
+      signal: cancellation ? AbortSignal.any([timeout, cancellation]) : timeout
     });
   } catch {
     throw new Error("无法连接 Google 翻译，请检查网络后重试。");
   }
   if (response.status === 429) {
-    const error = new Error("Google 翻译暂时限流，请稍后重试。");
-    const retry = response.headers.get("Retry-After");
-    const seconds = retry && /^\d+$/.test(retry) ? Number(retry) : NaN;
-    const retryDate = Number.isFinite(seconds) ? Date.now() + seconds * 1000 : Date.parse(retry);
-    error.retryAfter = Math.max(Date.now() + 45_000, Number.isFinite(retryDate) ? retryDate : 0);
-    throw error;
+    const deadline = retryDeadline(response.headers.get("Retry-After"), Date.now());
+    // Fetch resolves at headers. End the error stream before another request can start.
+    await response.body?.cancel().catch(() => {});
+    throw new TranslationRateLimitError(deadline);
   }
-  if (!response.ok) throw new Error("Google 翻译暂不可用，请稍后重试。");
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error("Google 翻译暂不可用，请稍后重试。");
+  }
   const payload = await response.json().catch(() => null);
   if (!Array.isArray(payload?.[0])) throw new Error("没有收到可用译文。");
   const translated = payload[0]
@@ -94,20 +114,29 @@ async function translateChunk(text, source, target, fetcher, signal) {
   };
 }
 
-export async function translateText(text, source, target, fetcher = fetch) {
+export function validateTranslation(text, source, target) {
   if (typeof text !== "string" || !text.trim() || text.length > MAX_TEXT ||
       typeof source !== "string" || typeof target !== "string" ||
       !/^(?:auto|[a-z]{2,3}(?:-[a-z]{2,8})?)$/i.test(source) ||
       !/^[a-z]{2,3}(?:-[a-z]{2,8})?$/i.test(target) || target.toLowerCase() === "auto") {
     throw new Error("文本过长或语言设置无效。");
   }
+}
+
+export async function translateText(text, source, target, fetcher = fetch, cancellation) {
+  validateTranslation(text, source, target);
 
   // Keep private contact tokens intact across request boundaries.
   const redaction = maskContactDetails(text.toWellFormed());
-  const signal = AbortSignal.timeout(25000);
+  const chunks = splitQuery(redaction.masked);
+  let signal = cancellation;
+  if (chunks.length > 1) {
+    const timeout = AbortSignal.timeout(MULTI_CHUNK_TIMEOUT);
+    signal = cancellation ? AbortSignal.any([timeout, cancellation]) : timeout;
+  }
   const sourceVotes = new Map();
   const translated = [];
-  for (const chunk of splitQuery(redaction.masked)) {
+  for (const chunk of chunks) {
     if (!chunk.trim()) {
       translated.push(chunk);
       continue;
