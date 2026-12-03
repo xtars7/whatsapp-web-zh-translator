@@ -4,13 +4,13 @@ const GOOGLE_CHUNK_TIMEOUT = 10000;
 const MULTI_CHUNK_TIMEOUT = 25000;
 
 export class TranslationRateLimitError extends Error {
-  constructor(retryAfter) {
-    super("Google 翻译暂时限流，请稍后重试。");
+  constructor(retryAfter, message = "Google 翻译暂时限流，请稍后重试。") {
+    super(message);
     this.retryAfter = retryAfter;
   }
 }
 
-function retryDeadline(header, now) {
+export function retryDeadline(header, now) {
   const value = header?.trim();
   if (!value) return undefined;
   if (/^\d+$/.test(value)) return Math.min(now + Number(value) * 1000, Number.MAX_SAFE_INTEGER);

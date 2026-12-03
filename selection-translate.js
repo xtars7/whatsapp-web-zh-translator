@@ -7,6 +7,8 @@
   const maximumLength = 6000;
   const maximumGoogleUrlLength = 4000;
   const googleHome = 'https://translate.google.com/?sl=auto&tl=zh-CN&op=translate';
+  const providerNames = { youdao: '有道翻译', google: 'Google 翻译' };
+  const providerCopyLabels = { youdao: '复制有道译文', google: '复制 Google 译文' };
 
   let ui = null;
   let state = null;
@@ -86,6 +88,53 @@
     return url.href.length <= maximumGoogleUrlLength ? url.href : '';
   }
 
+  function providerResults(response) {
+    if (!Array.isArray(response?.variants)) return [];
+    const results = new Map();
+    for (const variant of response.variants) {
+      const provider = variant?.provider;
+      if (!Object.hasOwn(providerNames, provider)) continue;
+      const text = response.ok && typeof variant.text === 'string' ? variant.text.trim() : '';
+      const error = typeof variant.error === 'string' ? variant.error.trim() : '';
+      if (text) results.set(provider, { provider, text });
+      else if (error && !results.has(provider)) results.set(provider, { provider, error, unavailable: variant.unavailable === true });
+    }
+    const primary = response.ok && typeof response.text === 'string' ? response.text.trim() : '';
+    if (primary && Object.hasOwn(providerNames, response.provider) && !results.get(response.provider)?.text) {
+      results.set(response.provider, { provider: response.provider, text: primary });
+    }
+    if (primary && !Array.from(results.values()).some(variant => variant.text)) return [];
+    return Object.keys(providerNames).map(provider => results.get(provider)).filter(Boolean);
+  }
+
+  function renderProviders(container, variants, primary) {
+    const cards = [];
+    for (const variant of variants) {
+      const label = providerNames[variant.provider];
+      const card = element('section', '', 'wac-selection-provider');
+      card.setAttribute('data-wa-provider', variant.provider);
+      card.setAttribute('aria-label', label);
+      const header = element('div', '', 'wac-selection-provider-header');
+      header.append(element('strong', label));
+      card.append(header);
+      if (variant.text) {
+        const copy = button(providerCopyLabels[variant.provider], event => {
+          if (event.isTrusted) copyText(false, variant);
+        });
+        header.append(copy);
+        const kind = variant === primary ? 'result' : 'provider-result';
+        const text = identify(element('div', variant.text, 'wac-selection-result'), kind);
+        text.lang = 'zh-CN';
+        card.append(text);
+      } else {
+        card.append(identify(element('p', variant.error, 'wac-selection-provider-error'), 'provider-error'));
+      }
+      cards.push(card);
+    }
+    container.replaceChildren(...cards);
+    container.hidden = !cards.length;
+  }
+
   function ensureUi() {
     if (ui?.root.isConnected) return ui;
     const root = identify(element('div', '', 'wac-selection'), 'popover');
@@ -106,6 +155,8 @@
     const result = identify(element('div', '', 'wac-selection-result'), 'result');
     result.lang = 'zh-CN';
     result.hidden = true;
+    const providers = identify(element('div', '', 'wac-selection-providers'), 'providers');
+    providers.hidden = true;
     const actions = element('div', '', 'wac-selection-actions');
     const copy = button('复制译文', event => { if (event.isTrusted) copyText(false); });
     const copyOriginal = button('复制原文', event => { if (event.isTrusted) copyText(true); });
@@ -121,7 +172,7 @@
       window.open(googleLink(state.pick.text) || googleHome, '_blank', 'noopener,noreferrer');
     });
     actions.append(copy, retry, copyOriginal, google);
-    card.append(header, status, result, actions);
+    card.append(header, status, result, providers, actions);
     root.append(offer, card);
 
     // Clicking a control must not replace the original native text selection.
@@ -129,22 +180,31 @@
       if (event.button === 0 && parentElement(event.target)?.closest('button, a')) event.preventDefault();
     });
     document.body.append(root);
-    ui = { root, offer, card, close, status, result, copy, retry, copyOriginal, google };
+    ui = { root, offer, card, close, status, result, providers, copy, retry, copyOriginal, google };
     return ui;
   }
 
   function updateUi(focusClose) {
     const controls = ensureUi();
     const stage = state.stage;
+    const variants = state.variants || [];
+    const primary = variants.find(variant => variant.text && variant.provider === state.provider) ||
+      variants.find(variant => variant.text);
+    const useSingleResult = stage === 'done' && !primary;
+    const canRetry = stage === 'error' || (stage === 'done' && variants.some(variant => variant.error && !variant.unavailable));
     controls.offer.hidden = stage !== 'offer';
     controls.card.hidden = stage === 'offer';
-    controls.result.hidden = stage !== 'done';
-    controls.copy.hidden = stage !== 'done';
-    controls.retry.hidden = stage !== 'error' || state.pick.text.length > maximumLength;
+    controls.result.hidden = !useSingleResult;
+    controls.copy.hidden = !useSingleResult;
+    controls.retry.hidden = !canRetry || state.pick.text.length > maximumLength;
     controls.google.hidden = stage !== 'error';
     controls.copyOriginal.hidden = stage !== 'error' || !!googleLink(state.pick.text);
-    controls.status.textContent = stage === 'pending' ? '正在翻译…' : stage === 'error' ? state.error : '';
-    controls.result.textContent = state.result || '';
+    controls.status.textContent = stage === 'pending'
+      ? primary ? '正在重试未成功的翻译…' : '正在翻译…' : state.error || '';
+    if (primary) controls.result.removeAttribute(mark);
+    else identify(controls.result, 'result');
+    controls.result.textContent = useSingleResult ? state.result : '';
+    renderProviders(controls.providers, variants, primary);
     position();
     if (focusClose && !controls.root.hidden && stage !== 'offer') controls.close.focus({ preventScroll: true });
   }
@@ -202,6 +262,8 @@
     if (ui) {
       ui.root.hidden = true;
       ui.result.textContent = '';
+      ui.providers.replaceChildren();
+      ui.providers.hidden = true;
       ui.status.textContent = '';
     }
   }
@@ -252,6 +314,12 @@
   }
 
   function failure(current, message, focusClose) {
+    if (current.variants?.some(variant => variant.text)) {
+      current.stage = 'done';
+      current.error = message;
+      updateUi(focusClose);
+      return;
+    }
     current.stage = 'error';
     const guidance = googleLink(current.pick.text) ? '' : ' 文字较长，可先复制原文，再打开 Google 翻译粘贴。';
     current.error = message + guidance;
@@ -259,7 +327,8 @@
   }
 
   function translate(focusClose) {
-    if (!enabled || !state || (state.stage !== 'offer' && state.stage !== 'error') ||
+    const retryPartial = state?.stage === 'done' && state.variants?.some(variant => variant.error && !variant.unavailable);
+    if (!enabled || !state || (state.stage !== 'offer' && state.stage !== 'error' && !retryPartial) ||
         !currentAnchor(state.pick) || !selectionStillIntended(state.pick)) return;
     const current = state;
     if (current.pick.text.length > maximumLength) {
@@ -268,6 +337,8 @@
       return;
     }
     current.stage = 'pending';
+    current.error = '';
+    if (!retryPartial) current.variants = [];
     updateUi(focusClose);
     chrome.runtime.sendMessage({ kind: 'translate', text: current.pick.text, source: 'auto', target: 'zh-CN' }, response => {
       const disconnected = !!chrome.runtime.lastError;
@@ -275,25 +346,33 @@
       if (!currentAnchor(current.pick)) { clear(false); return; }
       if (!selectionStillIntended(current.pick)) { clear(false); return; }
       if (disconnected) { failure(current, '扩展连接已断开。', false); return; }
-      if (!response?.ok || typeof response.text !== 'string' || !response.text.trim()) {
+      const variants = providerResults(response);
+      const result = typeof response?.text === 'string' && response.text.trim() ||
+        variants.find(variant => variant.text)?.text;
+      if (!response?.ok || !result) {
+        if (!retryPartial) current.variants = variants;
         failure(current, response?.error || '暂未取得译文，请稍后重试。', false);
         return;
       }
       current.stage = 'done';
-      current.result = response.text.trim();
+      current.variants = variants;
+      current.result = result;
+      current.provider = response.provider;
       updateUi(false);
     });
   }
 
-  async function copyText(original) {
+  async function copyText(original, variant) {
     if (!enabled || !state || !currentAnchor(state.pick)) return;
     const current = state;
-    const text = original ? current.pick.text : current.result;
+    if (variant && !current.variants?.includes(variant)) return;
+    const text = original ? current.pick.text : variant?.text || current.result;
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
       if (state === current) {
-        ui.status.textContent = original ? '原文已复制。' : '译文已复制。';
+        ui.status.textContent = original ? '原文已复制。' : variant
+          ? `${providerNames[variant.provider]}的译文已复制。` : '译文已复制。';
         position();
       }
     } catch (_) {

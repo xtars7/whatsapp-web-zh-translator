@@ -21,6 +21,7 @@
   const messageOutputSelector = '[data-wa-combined="translation"], [data-wa-combined="translation-status"]';
   const messageActionSelector = '[data-wa-combined="translate-message"]';
   const rateLimitLabel = '谷歌翻译暂时限流，稍后自动重试';
+  const providerNames = { youdao: '有道', google: 'Google' };
   const replyLanguages = ['en', 'fr', 'pt', 'ar', 'ru', 'es', 'sw', 'hi', 'tr', 'id', 'de', 'ja', 'ko'];
   const languageNames = new Intl.DisplayNames(['zh-CN'], { type: 'language' });
   const localEngine = globalThis.WaLocalTranslation;
@@ -35,7 +36,6 @@
   let poll = 0;
   let incomingInFlight = false;
   let nextIncomingAt = 0;
-  let serviceRetryUntil = 0;
   let waiting = 0;
   let waitingUntil = 0;
   let settingUpdates = 0;
@@ -256,7 +256,6 @@
           if (response?.rateLimited === true || deadline > Date.now()) {
             error.rateLimited = true;
             error.retryAfter = deadline > 0 ? deadline : Date.now() + 45000;
-            serviceRetryUntil = Math.max(serviceRetryUntil, error.retryAfter);
           }
           reject(error);
           return;
@@ -285,7 +284,6 @@
     if (!context.bar) return;
     const code = targetFor(context);
     if (context.manualTarget !== 'auto') context.bar.target.textContent = '固定回复语种 · ' + displayLanguage(code);
-    else if (!code && autoIncoming && !context.localLanguage && Date.now() < serviceRetryUntil) context.bar.target.textContent = rateLimitLabel;
     else if (!code && autoIncoming && context.newest && context.newest.error && Date.now() < context.newest.retryAfter)
       context.bar.target.textContent = context.newest.error;
     else if (!code) context.bar.target.textContent = context.visibleIncoming === 0
@@ -299,7 +297,7 @@
     const source = record ? (record.localDetected || await localEngine.detect(text) || localLanguage) : 'zh';
     const result = await localEngine.translate(text, source, target);
     if (result) return result;
-    const error = new Error('这条消息的本地语言包未就绪，可切回 Google 或选择对应语言重新准备。');
+    const error = new Error('这条消息的本地语言包未就绪，可切回在线翻译或准备对应语言。');
     error.localUnavailable = true;
     throw error;
   }
@@ -318,15 +316,15 @@
       record.result = result;
       record.error = '';
       record.retryAfter = 0;
-      if (!context.localLanguage) remember(record.text, result);
+      record.rateLimited = false;
+      if (!context.localLanguage && !result.variants?.some(variant => variant.error)) remember(record.text, result);
       if (sameContext(context)) updateLanguage(context);
     }).catch(error => {
       if (!stillCurrent()) return;
-      if (!error.rateLimited) {
-        record.error = error.message;
-        record.localUnavailable = error.localUnavailable;
-        record.retryAfter = error.localUnavailable ? Infinity : Date.now() + 18000;
-      }
+      record.error = error.message;
+      record.rateLimited = error.rateLimited === true;
+      record.localUnavailable = error.localUnavailable;
+      record.retryAfter = error.retryAfter || (error.localUnavailable ? Infinity : Date.now() + 18000);
     }).finally(() => {
       record.pending = false;
       incomingInFlight = false;
@@ -334,15 +332,18 @@
     });
   }
 
-  function renderIncomingStatus(row, record, now, limited) {
+  function renderIncomingStatus(row, record, now) {
     if (record.result) {
-      renderMessageOutput(row, record.result.text.trim() === record.text ? '' : record.result.text, false);
+      const {text, variants} = record.result;
+      const comparison = variants?.length > 1
+        ? variants.map(variant => `${providerNames[variant.provider]}\n${variant.text || variant.error}`).join('\n\n') : '';
+      renderMessageOutput(row, comparison || (text.trim() === record.text ? '' : text), false);
       return;
     }
     if (record.retryAfter === Infinity) {
       renderMessageOutput(row, record.error, true);
-    } else if (limited) {
-      renderMessageOutput(row, rateLimitLabel, true);
+    } else if (record.rateLimited && now < record.retryAfter) {
+      renderMessageOutput(row, record.error || rateLimitLabel, true);
     } else if (record.pending) {
       renderMessageOutput(row, '正在翻译…', true);
     } else if (now < (record.retryAfter || 0)) {
@@ -433,19 +434,18 @@
     updateLanguage(context);
     if (!autoIncoming) return;
     const now = Date.now();
-    const availableServiceAt = context.localLanguage ? 0 : serviceRetryUntil;
     visible.reverse();
     if (!incomingInFlight) {
       let wakeAt = Infinity;
       for (const { record } of visible) {
         if (record.result || record.pending) continue;
-        const availableAt = Math.max(availableServiceAt, nextIncomingAt, record.retryAfter || 0);
+        const availableAt = Math.max(nextIncomingAt, record.retryAfter || 0);
         if (availableAt <= now) { startIncoming(context, record); break; }
         wakeAt = Math.min(wakeAt, availableAt);
       }
       if (!incomingInFlight && Number.isFinite(wakeAt)) wakeWhenAvailable(wakeAt);
     }
-    for (const { entry, record } of visible) renderIncomingStatus(entry.row, record, now, now < availableServiceAt);
+    for (const { entry, record } of visible) renderIncomingStatus(entry.row, record, now);
   }
 
   function readDraft(editor) { return editor.innerText.replace(/\u00a0/g, ' ').trim(); }
@@ -470,6 +470,7 @@
         record.retryAfter = 0;
         record.error = '';
         record.localUnavailable = false;
+        record.rateLimited = false;
       }
     }
     updateLanguage(context);
@@ -481,7 +482,7 @@
     if (context.localLanguage) {
       switchMode(context, '');
       context.bar.local.textContent = '本地翻译';
-      context.bar.error.textContent = '当前会话已切回 Google 翻译。';
+      context.bar.error.textContent = '当前会话已切回在线翻译。';
       return;
     }
     const language = targetFor(context) || context.newest?.localDetected;
@@ -498,12 +499,37 @@
       const ready = await localEngine.prepare(language, report);
       if (!sameContext(context) || context.bar !== bar) return;
       switchMode(context, ready);
-      bar.local.textContent = '切回 Google';
+      bar.local.textContent = '切回在线翻译';
       bar.error.textContent = '当前会话使用浏览器本地翻译。';
     } catch (error) {
       if (sameContext(context) && context.bar === bar) bar.error.textContent = error.message;
     } finally {
       bar.local.disabled = false;
+    }
+  }
+
+  function renderDraftComparison(context) {
+    const {bar, preview} = context;
+    const {provider, variants} = preview;
+    const others = variants.filter(variant => variant.provider !== provider);
+    bar.comparison.replaceChildren();
+    bar.comparison.hidden = others.length === 0;
+    bar.provider.hidden = others.length === 0;
+    bar.provider.textContent = providerNames[provider] || '';
+    for (const variant of others) {
+      const name = providerNames[variant.provider];
+      const alternative = element('div', '', 'wac-alternative');
+      alternative.append(element('strong', name), element('div', variant.text || variant.error));
+      if (variant.text) alternative.append(button('采用 ' + name + ' 译文', () => {
+        if (!sameContext(context) || context.preview !== preview) return;
+        const previous = variants.find(item => item.provider === preview.provider);
+        if (previous) previous.text = bar.editor.value;
+        bar.editor.value = variant.text;
+        preview.provider = variant.provider;
+        renderDraftComparison(context);
+        bar.editor.focus();
+      }));
+      bar.comparison.append(alternative);
     }
   }
 
@@ -534,8 +560,10 @@
         bar.error.textContent = '草稿或目标语言已更新，请重新翻译。';
         return;
       }
-      context.preview = { text, target, editor: latest.editor };
+      context.preview = { text, target, editor: latest.editor, provider: result.provider,
+        variants: result.variants?.map(variant => ({...variant})) || [] };
       bar.editor.value = result.text;
+      renderDraftComparison(context);
       bar.preview.hidden = false;
       bar.error.textContent = '';
     } catch (error) { if (sameContext(context)) bar.error.textContent = error.message; }
@@ -596,23 +624,27 @@
     const error = element('span', '', 'wac-feedback');
     error.setAttribute('role', 'status');
     const local = localEngine?.supported
-      ? button(context.localLanguage ? '切回 Google' : '本地翻译', () => toggleLocal(context)) : null;
+      ? button(context.localLanguage ? '切回在线翻译' : '本地翻译', () => toggleLocal(context)) : null;
     row.append(translate, language);
     if (local) row.append(local);
     row.append(target, error);
     const preview = element('div', '', 'wac-preview');
     preview.hidden = true;
+    const provider = element('strong', '', 'wac-draft-provider');
+    provider.hidden = true;
     const editor = element('textarea');
     editor.setAttribute('aria-label', '发送前译文，可修改');
-    preview.append(editor, button('填入 WhatsApp', () => fillDraft(context), true), button('复制译文', async () => {
+    const comparison = element('div', '', 'wac-draft-comparison');
+    comparison.hidden = true;
+    preview.append(provider, editor, button('填入 WhatsApp', () => fillDraft(context), true), button('复制译文', async () => {
       if (!sameContext(context) || !context.preview || !editor.value.trim()) return;
       try { await navigator.clipboard.writeText(editor.value); error.textContent = '译文已复制。'; }
       catch (_) { error.textContent = '无法使用剪贴板，可以选中译文后手动复制。'; }
-    }));
+    }), comparison);
     structure.append(row, preview);
     footer.before(structure);
     context.footer = footer;
-    context.bar = { root: structure, translate, local, target, error, preview, editor };
+    context.bar = { root: structure, translate, local, target, error, preview, editor, provider, comparison };
     updateLanguage(context);
   }
 

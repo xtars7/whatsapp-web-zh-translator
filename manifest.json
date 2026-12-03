@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
   "name": "WhatsApp 网页翻译助手",
-  "version": "1.0.5",
+  "version": "1.0.7",
   "description": "在 WhatsApp Web 点击消息旁的按钮或选中文字译成中文，支持翻译回复和语音。",
   "minimum_chrome_version": "135",
   "permissions": ["storage", "offscreen"],
   "host_permissions": [
     "https://translate.googleapis.com/*",
+    "https://m.youdao.com/*",
     "https://huggingface.co/*",
     "https://*.huggingface.co/*",
     "https://*.hf.co/*"

@@ -5,6 +5,7 @@
   --wacs-edge: #d3dfec;
   --wacs-action: #235684;
   --wacs-hover: #eaf2fb;
+  --wacs-error: #9c3937;
   position: fixed;
   z-index: 2147483646;
   box-sizing: border-box;
@@ -113,6 +114,44 @@
   line-height: 1.6;
 }
 
+.wac-selection-providers {
+  display: grid;
+  gap: 7px;
+  margin-top: 7px;
+}
+
+.wac-selection-provider {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--wacs-edge);
+  border-radius: 7px;
+}
+
+.wac-selection-provider-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px 6px;
+}
+
+.wac-selection .wac-selection-provider-header button {
+  padding: 3px 6px;
+  font-size: 12px;
+}
+
+.wac-selection-provider .wac-selection-result {
+  max-height: min(144px, 28vh);
+  padding: 4px 0 0;
+}
+
+.wac-selection-provider-error {
+  margin: 4px 0 0;
+  color: var(--wacs-error);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .wac-selection-actions {
   margin-top: 7px;
 }
@@ -125,5 +164,6 @@ body.dark .wac-selection,
   --wacs-edge: #495d74;
   --wacs-action: #b2d7fb;
   --wacs-hover: #2b4058;
+  --wacs-error: #ffc0b7;
   color-scheme: dark;
 }

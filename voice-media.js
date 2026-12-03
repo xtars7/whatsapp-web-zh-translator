@@ -44,22 +44,20 @@
       Array.from(voiceDom.find(task.main)).some(note => note.row !== task.row && note.pause);
   }
 
-  function tryPlay(control, players) {
+  function watchPlayback(shouldTrack, players) {
     const prototype = HTMLMediaElement.prototype;
     const original = prototype.play;
-    // Associate detached players only with calls made during this exact control click.
+    // WhatsApp may create a detached player after the selected row finishes loading.
     function wrapped(...args) {
-      if (this instanceof HTMLAudioElement && this.paused) players.add(this);
+      if (this instanceof HTMLAudioElement && this.paused && shouldTrack()) players.add(this);
       return Reflect.apply(original, this, args);
     }
     if (typeof original === 'function') {
       try { prototype.play = wrapped; } catch { /* Same-row media can still load. */ }
     }
-    try {
-      control.click();
-    } finally {
+    return () => {
       if (prototype.play === wrapped) prototype.play = original;
-    }
+    };
   }
 
   async function readBlob(url, signal, stopPlayback) {
@@ -104,6 +102,8 @@
       let requestedLoad = false;
       let started = false;
       let settled = false;
+      let pressing = false;
+      let stopWatching = () => {};
 
       function finish(error, url, media) {
         if (settled) return;
@@ -111,6 +111,9 @@
         clearTimeout(timer);
         clearInterval(interval);
         signal.removeEventListener('abort', cancel);
+        document.removeEventListener('pointerdown', otherInput, true);
+        document.removeEventListener('keydown', otherInput, true);
+        stopWatching();
         const stopPlayback = () => {
           if (!started) return;
           const note = describeTask(task);
@@ -130,6 +133,10 @@
         finish(new Error(signal.reason?.name === 'TimeoutError' ? RETRY_PLAY : '已取消语音翻译。'));
       }
 
+      function otherInput(event) {
+        if (event.isTrusted && !row.contains(event.target)) finish(new Error('语音读取已中断，请在目标语音旁重试。'));
+      }
+
       function inspect() {
         if (settled) return;
         if (!attached(task) || signal.aborted) return cancel();
@@ -140,7 +147,9 @@
           if (url) return finish(null, url, note.audio);
         }
         if (note.pause && row.contains(note.pause)) {
-          if (!started || players.size !== 1 || anotherPlayback(task)) return;
+          if (!started) return;
+          if (players.size > 1 || anotherPlayback(task)) return finish(new Error('检测到多条语音播放，请暂停后重试。'));
+          if (players.size !== 1) return;
           const [media] = players;
           const url = source(media);
           if (!media.isConnected && isPlaying(media) && url) return finish(null, url, media);
@@ -154,7 +163,11 @@
         try {
           if (play) {
             started = true;
-            tryPlay(play, players);
+            stopWatching = watchPlayback(() => !settled && (pressing || Boolean(task.messageId) && attached(task)), players);
+            document.addEventListener('pointerdown', otherInput, true);
+            document.addEventListener('keydown', otherInput, true);
+            pressing = true;
+            try { play.click(); } finally { pressing = false; }
           } else {
             requestedLoad = true;
             download.click();

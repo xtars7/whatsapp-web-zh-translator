@@ -88,6 +88,24 @@ body.dark .wac-message-translate:hover,
   padding-top: 6px;
 }
 
+.wac-draft-provider,
+.wac-draft-comparison {
+  flex-basis: 100%;
+}
+
+.wac-alternative {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px 8px;
+  padding: 5px 0;
+  border-top: 1px solid var(--wac-edge);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wac-alternative > div { flex: 1 1 250px; }
+
 .wac-composer [hidden] {
   display: none !important;
 }

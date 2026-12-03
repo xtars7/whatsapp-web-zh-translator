@@ -31,6 +31,17 @@
 
 #main .wac-voice-status:empty { display: none; }
 
+#main .wac-voice-retry {
+  margin-block-start: 4px;
+  padding: 3px 7px;
+  border: 1px solid currentColor;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--wac-voice-accent);
+  font: inherit;
+  cursor: pointer;
+}
+
 #main .wac-voice-status.wac-voice-error {
   color: var(--danger, #b42336);
 }

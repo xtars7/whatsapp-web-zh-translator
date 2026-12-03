@@ -3,6 +3,7 @@
 
   const dom = globalThis.WaVoiceDom;
   if (!dom) return;
+  const providerNames = { youdao: '有道', google: 'Google' };
   const MAX_AUDIO_BYTES = 9 * 1024 * 1024;
   const panels = new Map();
   let enabled = false;
@@ -141,9 +142,9 @@
     });
   }
 
-  async function translateVoice(state) {
+  async function translateVoice(state, retry = false) {
     if (!enabled || active?.state === state) return;
-    if (state.translation) {
+    if (state.translation && !retry) {
       showResult(state, state.result.hidden);
       return;
     }
@@ -155,6 +156,7 @@
     const task = { state, abort: new AbortController(), local: localEngine?.isPreferred?.() };
     active = task;
     state.button.disabled = true;
+    state.retry.disabled = true;
     state.panel.setAttribute('aria-busy', 'true');
     try {
       if (!state.transcript) {
@@ -190,8 +192,11 @@
         throw new Error(reply?.error || '未收到中文译文，请重试。');
       }
       state.translation = reply.text;
-      state.translationNode.textContent = reply.text;
+      state.translationNode.textContent = reply.variants?.length > 1
+        ? reply.variants.map(variant => `${providerNames[variant.provider]}\n${variant.text || variant.error}`).join('\n\n')
+        : reply.text;
       state.translationNode.hidden = false;
+      state.retry.hidden = !reply.variants?.some(variant => variant.error && !variant.unavailable);
       showResult(state, true);
       status(state, '');
       state.button.title = '展开或收起语音译文';
@@ -205,6 +210,7 @@
     } finally {
       if (active === task) active = null;
       state.button.disabled = false;
+      state.retry.disabled = false;
       state.panel.removeAttribute('aria-busy');
     }
   }
@@ -225,19 +231,27 @@
     button.setAttribute('aria-controls', resultNode.id);
     const translationNode = make('div', 'wac-voice-translation');
     translationNode.hidden = true;
+    const retry = make('button', 'wac-voice-retry', '重试未完成的译文');
+    retry.type = 'button';
+    retry.hidden = true;
     const details = make('details');
     details.hidden = true;
     const transcriptNode = make('div', 'wac-voice-transcript');
     details.append(make('summary', '', '查看语音原文'), transcriptNode);
-    resultNode.append(translationNode, details);
+    resultNode.append(translationNode, retry, details);
     panel.append(liveStatus, resultNode);
-    const state = { root, row, panel, button, status: liveStatus, result: resultNode, messageId,
+    const state = { root, row, panel, button, retry, status: liveStatus, result: resultNode, messageId,
       translationNode, transcriptNode, details, translation: '' };
     showResult(state, false);
     button.addEventListener('click', (event) => {
       if (!event.isTrusted || panels.get(row) !== state || dom.messageId(row) !== state.messageId) return;
       event.stopPropagation();
       translateVoice(state);
+    });
+    retry.addEventListener('click', event => {
+      if (!event.isTrusted || panels.get(row) !== state || dom.messageId(row) !== state.messageId) return;
+      event.stopPropagation();
+      translateVoice(state, true);
     });
     panels.set(row, state);
     return state;
