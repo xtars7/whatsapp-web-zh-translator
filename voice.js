@@ -1,35 +1,20 @@
 (function () {
   'use strict';
 
-  const PANEL = '.wac-voice';
-  const ROW = '.message-in, [data-testid="incoming-message"], [data-id^="false_"]';
-  const VOICE = [
-    'audio', '[data-testid="audio-player"]', '[data-testid="ptt-player"]',
-    '[data-testid="audio-play"]', '[data-testid="ptt-play"]',
-    '[data-icon="audio-play"]', '[data-icon="audio-pause"]',
-    '[data-icon="ptt-play"]', '[data-icon="ptt-pause"]',
-    'button[aria-label*="voice message" i]', 'button[aria-label*="播放语音"]',
-    'button[aria-label*="语音消息"]'
-  ].join(', ');
+  const dom = globalThis.WaVoiceDom;
+  if (!dom) return;
   const MAX_AUDIO_BYTES = 9 * 1024 * 1024;
-  const panels = new WeakMap();
+  const panels = new Map();
   let enabled = false;
   let scheduled = false;
   let active;
 
-  function messageId(row, anchor) {
-    return (anchor.closest('[data-id]') || row.querySelector('[data-id]'))?.getAttribute('data-id') || '';
-  }
-
-  function incomingRow(node) {
-    return node.closest('.message-in') || node.closest(ROW);
-  }
-
   function current(task) {
     const state = task.state;
-    return active === task && enabled && document.getElementById('main')?.contains(state.panel) &&
-      state.row.contains(state.panel) && state.anchor.isConnected &&
-      state.row.contains(state.anchor) && messageId(state.row, state.anchor) === state.messageId;
+    return active === task && enabled && panels.get(state.row) === state &&
+      document.getElementById('main') === state.root && state.root.contains(state.row) &&
+      state.row.contains(state.panel) && dom.messageId(state.row) === state.messageId &&
+      (!state.recordingAnchor || state.row.contains(state.recordingAnchor));
   }
 
   function status(state, text, error = false) {
@@ -44,11 +29,15 @@
     return node;
   }
 
-  function result(state, translation) {
-    const details = make('details');
-    details.append(make('summary', '', '查看语音原文'), make('div', 'wac-voice-transcript', state.transcript));
-    state.result.replaceChildren(make('div', 'wac-voice-translation', translation), details);
-    state.result.hidden = false;
+  function showResult(state, visible) {
+    state.result.hidden = !visible;
+    state.button.setAttribute('aria-expanded', String(visible));
+  }
+
+  function showTranscript(state) {
+    state.transcriptNode.textContent = state.transcript;
+    state.details.hidden = false;
+    showResult(state, true);
   }
 
   function audioFromRow(task) {
@@ -154,6 +143,10 @@
 
   async function translateVoice(state) {
     if (!enabled || active?.state === state) return;
+    if (state.translation) {
+      showResult(state, state.result.hidden);
+      return;
+    }
     if (active) {
       if (current(active)) return status(state, '正在翻译另一条语音。');
       active.abort.abort();
@@ -168,11 +161,16 @@
         status(state, '正在读取这条语音…');
         const media = await audioFromRow(task);
         if (!current(task)) return;
+        if (!state.messageId) {
+          state.recordingAnchor = dom.describe(state.row)?.anchor;
+          if (!state.recordingAnchor) throw new Error('这条语音已移出聊天窗口，请重新点击「译」。');
+        }
         status(state, '正在准备本地语音识别…');
         const speech = await transcribe(task, media);
         if (!current(task)) return;
         state.transcript = speech.transcript;
         state.detected = speech.detected;
+        showTranscript(state);
       }
       status(state, '正在翻译成中文…');
       const source = typeof state.detected === 'string' && /^[a-z]{2}(?:-[a-z]{2,4})?$/i.test(state.detected)
@@ -191,13 +189,19 @@
       if (!reply?.ok || typeof reply.text !== 'string' || !reply.text.trim()) {
         throw new Error(reply?.error || '未收到中文译文，请重试。');
       }
-      result(state, reply.text);
+      state.translation = reply.text;
+      state.translationNode.textContent = reply.text;
+      state.translationNode.hidden = false;
+      showResult(state, true);
       status(state, '');
-      state.button.hidden = true;
+      state.button.title = '展开或收起语音译文';
     } catch (error) {
       if (!current(task)) return;
       status(state, error?.message || '语音翻译失败，请重试。', true);
-      state.button.textContent = state.transcript ? '重试翻译' : '重试语音翻译';
+      if (state.transcript) {
+        state.details.open = true;
+        state.button.title = '重试中文翻译';
+      } else state.button.title = '重试语音翻译';
     } finally {
       if (active === task) active = null;
       state.button.disabled = false;
@@ -205,51 +209,77 @@
     }
   }
 
-  function addPanel(row, anchor) {
+  function createPanel(root, row, messageId) {
     const panel = make('div', 'wac-voice');
-    const button = make('button', 'wac-voice-button', '语音翻译');
+    panel.setAttribute('data-wa-combined', 'voice-panel');
+    const button = make('button', 'wac-message-translate wac-voice-button', '译');
     button.type = 'button';
+    button.setAttribute('data-wa-combined', 'voice-action');
+    button.setAttribute('aria-label', '语音翻译');
+    button.title = '将这条语音译成中文';
     const liveStatus = make('div', 'wac-voice-status');
     liveStatus.setAttribute('role', 'status');
     const resultNode = make('div', 'wac-voice-result');
     resultNode.setAttribute('aria-live', 'polite');
-    resultNode.hidden = true;
-    panel.append(button, liveStatus, resultNode);
-    const state = { row, anchor, panel, button, status: liveStatus, result: resultNode, messageId: messageId(row, anchor) };
+    resultNode.id = 'wac-voice-result-' + crypto.randomUUID();
+    button.setAttribute('aria-controls', resultNode.id);
+    const translationNode = make('div', 'wac-voice-translation');
+    translationNode.hidden = true;
+    const details = make('details');
+    details.hidden = true;
+    const transcriptNode = make('div', 'wac-voice-transcript');
+    details.append(make('summary', '', '查看语音原文'), transcriptNode);
+    resultNode.append(translationNode, details);
+    panel.append(liveStatus, resultNode);
+    const state = { root, row, panel, button, status: liveStatus, result: resultNode, messageId,
+      translationNode, transcriptNode, details, translation: '' };
+    showResult(state, false);
     button.addEventListener('click', (event) => {
-      if (!event.isTrusted) return;
+      if (!event.isTrusted || panels.get(row) !== state || dom.messageId(row) !== state.messageId) return;
       event.stopPropagation();
       translateVoice(state);
     });
-    const bubble = anchor.closest('[data-testid="msg-container"]');
-    (bubble && row.contains(bubble) ? bubble : row).append(panel);
     panels.set(row, state);
+    return state;
   }
 
-  function messageAnchor(row, indicator) {
-    const bubble = indicator.closest('[data-testid="msg-container"]');
-    return bubble && row.contains(bubble) ? bubble : row;
+  function positionPanel(state, { row, bubble, anchor, play, pause, audio }) {
+    const target = row.contains(bubble) ? bubble : row;
+    if (state.panel.parentElement !== target) target.append(state.panel);
+    const control = play || pause || audio || anchor;
+    const beside = control?.closest('button, [role="button"], audio') || control;
+    if (beside instanceof HTMLElement && beside !== row && beside !== target && row.contains(beside) &&
+        !beside.parentElement?.closest('button, [role="button"]')) {
+      if (beside.nextSibling !== state.button) beside.after(state.button);
+    } else if (state.panel.previousSibling !== state.button) state.panel.before(state.button);
+  }
+
+  function removePanel(state) {
+    if (active?.state === state) active.abort.abort();
+    panels.delete(state.row);
+    state.panel.remove();
+    state.button.remove();
   }
 
   function scan() {
     scheduled = false;
-    if (active && !current(active)) active.abort.abort();
     if (!enabled) return;
-    const chat = document.getElementById('main');
-    if (!chat) return;
-    for (const panel of chat.querySelectorAll(PANEL)) {
-      const row = incomingRow(panel);
-      const state = row && panels.get(row);
-      if (state?.panel !== panel || !row.contains(state.anchor) || !state.anchor.querySelector(VOICE) ||
-          messageId(row, state.anchor) !== state.messageId) {
-        panel.remove();
+    const root = document.getElementById('main');
+    const seen = new Set();
+    for (const descriptor of root ? dom.find(root) : []) {
+      const row = descriptor.row;
+      const id = dom.messageId(row);
+      let state = panels.get(row);
+      if (state && (state.root !== root || state.messageId !== id ||
+          (state.recordingAnchor && !row.contains(state.recordingAnchor)))) {
+        removePanel(state);
+        state = null;
       }
+      positionPanel(state || createPanel(root, row, id), descriptor);
+      seen.add(row);
     }
-    for (const indicator of chat.querySelectorAll(VOICE)) {
-      const row = incomingRow(indicator);
-      if (!row || row.closest('.message-out, [data-id^="true_"]') || panels.get(row)?.panel.isConnected) continue;
-      if (row.querySelector('video, [data-icon="media-play"]') && indicator.localName === 'audio') continue;
-      addPanel(row, messageAnchor(row, indicator));
+    for (const [row, state] of panels) {
+      if (!seen.has(row) && !(active?.state === state && current(active))) removePanel(state);
     }
   }
 
@@ -262,8 +292,7 @@
   function setEnabled(value) {
     enabled = Boolean(value);
     if (!enabled) {
-      active?.abort.abort();
-      for (const panel of document.querySelectorAll(PANEL)) panel.remove();
+      for (const state of panels.values()) removePanel(state);
     }
     schedule();
   }
@@ -280,6 +309,6 @@
   }).catch(() => {});
   new MutationObserver(schedule).observe(document.documentElement, {
     childList: true, subtree: true, attributes: true,
-    attributeFilter: ['data-id', 'data-icon', 'data-testid', 'aria-label']
+    attributeFilter: ['data-id', 'data-icon', 'data-testid', 'aria-label', 'title', 'role', 'src']
   });
 })();

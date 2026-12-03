@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "WhatsApp 网页翻译助手",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "在 WhatsApp Web 点击消息旁的按钮或选中文字译成中文，支持翻译回复和语音。",
   "minimum_chrome_version": "135",
   "permissions": ["storage", "offscreen"],
@@ -19,13 +19,13 @@
   "content_scripts": [
     {
       "matches": ["https://web.whatsapp.com/*"],
-      "js": ["voice-media.js"],
+      "js": ["voice-dom.js", "voice-media.js"],
       "world": "MAIN",
       "run_at": "document_start"
     },
     {
       "matches": ["https://web.whatsapp.com/*"],
-      "js": ["local-translate.js", "chat.js", "voice.js", "selection-translate.js"],
+      "js": ["local-translate.js", "chat.js", "voice-dom.js", "voice.js", "selection-translate.js"],
       "css": ["chat.css", "voice.css", "selection-translate.css"],
       "run_at": "document_idle"
     }

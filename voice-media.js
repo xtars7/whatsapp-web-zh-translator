@@ -1,47 +1,71 @@
 (function () {
   'use strict';
 
-  const PLAY = [
-    '[data-testid="audio-play"]', '[data-testid="ptt-play"]',
-    '[data-icon="audio-play"]', '[data-icon="ptt-play"]',
-    'button[aria-label*="Play voice" i]', 'button[aria-label*="播放语音"]',
-    'button[aria-label*="Reproducir mensaje de voz" i]', 'button[aria-label*="Reproduzir mensagem de voz" i]',
-    'button[aria-label*="Lire le message vocal" i]'
-  ].join(', ');
-  const PAUSE = [
-    '[data-testid="audio-pause"]', '[data-testid="ptt-pause"]',
-    '[data-icon="audio-pause"]', '[data-icon="ptt-pause"]',
-    'button[aria-label*="Pause voice" i]', 'button[aria-label*="暂停语音"]',
-    'button[aria-label*="Pausar mensaje de voz" i]', 'button[aria-label*="Pausar mensagem de voz" i]',
-    'button[aria-label*="Mettre en pause le message vocal" i]'
-  ].join(', ');
+  const voiceDom = globalThis.WaVoiceDom;
+  if (!voiceDom) return;
+
+  const REQUEST_ID = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
   const MAX_AUDIO_BYTES = 9 * 1024 * 1024;
+  const PLAYER_TIMEOUT = 12000;
+  const READ_TIMEOUT = 14000;
+  const RETRY_PLAY = '没能读取这条语音，请先下载或播放本条，暂停后点击重试。';
   let active;
 
-  function button(row, selector) {
-    const indicator = row.querySelector(selector);
-    return indicator?.closest('button, [role="button"]') || indicator;
-  }
-
   function source(media) {
-    return [media?.src, media?.currentSrc, media?.querySelector('source')?.src]
-      .find((url) => url?.startsWith(`blob:${location.origin}/`)) || '';
+    const url = media?.currentSrc || media?.src || media?.querySelector('source')?.src;
+    return url?.startsWith(`blob:${location.origin}/`) ? url : '';
   }
 
-  function messageNode(row) {
-    return row.closest('[data-id]') || row.querySelector('[data-id]');
+  function sameRow(descriptor, row) {
+    return descriptor?.row === row && row.contains(descriptor.bubble) && row.contains(descriptor.anchor);
   }
 
   function attached(task) {
     return task.row.isConnected && task.row.dataset.wacVoiceRequest === task.id &&
-      document.getElementById('main')?.contains(task.row) &&
-      messageNode(task.row)?.getAttribute('data-id') === task.messageId;
+      document.getElementById('main') === task.main && task.main.contains(task.row) &&
+      voiceDom.messageId(task.row) === task.messageId &&
+      (Boolean(task.messageId) || task.row.contains(task.anchor) && task.row.contains(task.bubble));
+  }
+
+  function describeTask(task) {
+    if (!attached(task)) return null;
+    const descriptor = voiceDom.describe(task.row);
+    if (!sameRow(descriptor, task.row)) return null;
+    if (!task.messageId && (descriptor.anchor !== task.anchor || descriptor.bubble !== task.bubble)) return null;
+    return descriptor;
+  }
+
+  function isPlaying(media) {
+    return media instanceof HTMLAudioElement && !media.paused && !media.ended;
+  }
+
+  function anotherPlayback(task) {
+    return Array.from(document.querySelectorAll('audio')).some(audio => !task.row.contains(audio) && isPlaying(audio)) ||
+      Array.from(voiceDom.find(task.main)).some(note => note.row !== task.row && note.pause);
+  }
+
+  function tryPlay(control, players) {
+    const prototype = HTMLMediaElement.prototype;
+    const original = prototype.play;
+    // Associate detached players only with calls made during this exact control click.
+    function wrapped(...args) {
+      if (this instanceof HTMLAudioElement && this.paused) players.add(this);
+      return Reflect.apply(original, this, args);
+    }
+    if (typeof original === 'function') {
+      try { prototype.play = wrapped; } catch { /* Same-row media can still load. */ }
+    }
+    try {
+      control.click();
+    } finally {
+      if (prototype.play === wrapped) prototype.play = original;
+    }
   }
 
   async function readBlob(url, signal, stopPlayback) {
-    const response = await fetch(url, { signal, credentials: 'omit' }).finally(stopPlayback);
-    if (!response.ok) throw new Error('无法读取这条语音。');
-    const mimeType = (response.headers.get('content-type') || '').split(';')[0];
+    const response = await fetch(url, { signal, credentials: 'omit', redirect: 'error' }).finally(stopPlayback);
+    if (!response.ok || !response.body) throw new Error(RETRY_PLAY);
+    const mimeType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     if (mimeType && !mimeType.startsWith('audio/') &&
         !['application/octet-stream', 'application/ogg', 'application/opus'].includes(mimeType)) {
       throw new Error('该消息没有提供支持的语音文件。');
@@ -74,11 +98,10 @@
   }
 
   function findVoiceSource(task) {
-    const { row, controller } = task;
-    const signal = controller.signal;
+    const { row, signal } = task;
     return new Promise((resolve, reject) => {
       const players = new Set();
-      const original = HTMLMediaElement.prototype.play;
+      let requestedLoad = false;
       let started = false;
       let settled = false;
 
@@ -87,14 +110,13 @@
         settled = true;
         clearTimeout(timer);
         clearInterval(interval);
-        document.removeEventListener('play', observe, true);
         signal.removeEventListener('abort', cancel);
-        if (HTMLMediaElement.prototype.play === wrapped) HTMLMediaElement.prototype.play = original;
         const stopPlayback = () => {
-          if (!started || !attached(task)) return;
-          const pauseButton = button(row, PAUSE);
-          if (pauseButton) pauseButton.click();
-          else if (media && row.contains(media) && !media.paused) media.pause();
+          if (!started) return;
+          const note = describeTask(task);
+          if (note?.pause && row.contains(note.pause)) note.pause.click();
+          else if (note && isPlaying(media) && row.contains(media) && source(media) === url) media.pause();
+          else if (isPlaying(media) && !media.isConnected && players.has(media) && source(media) === url) media.pause();
         };
         if (error) {
           stopPlayback();
@@ -105,52 +127,47 @@
       }
 
       function cancel() {
-        finish(new Error('已取消语音翻译。'));
-      }
-
-      function observe(event) {
-        if (event.target instanceof HTMLAudioElement) players.add(event.target);
-      }
-
-      function wrapped() {
-        if (this instanceof HTMLAudioElement) players.add(this);
-        return Reflect.apply(original, this, arguments);
+        finish(new Error(signal.reason?.name === 'TimeoutError' ? RETRY_PLAY : '已取消语音翻译。'));
       }
 
       function inspect() {
         if (settled) return;
         if (!attached(task) || signal.aborted) return cancel();
-        for (const media of row.querySelectorAll('audio')) {
-          const url = source(media);
-          if (url) return finish(null, url, media);
+        const note = describeTask(task);
+        if (!note) return;
+        if (note.audio instanceof HTMLAudioElement && row.contains(note.audio)) {
+          const url = source(note.audio);
+          if (url) return finish(null, url, note.audio);
         }
-        const pause = button(row, PAUSE);
-        if (pause) {
-          if (!started) return;
-          const chat = document.getElementById('main');
-          const otherVoice = Array.from(chat.querySelectorAll(PAUSE)).some((control) => !row.contains(control));
-          if (otherVoice) return;
-          const detachedMatches = [...players].filter((media) => !media.isConnected && !media.paused && source(media));
-          if (detachedMatches.length === 1) return finish(null, source(detachedMatches[0]), detachedMatches[0]);
+        if (note.pause && row.contains(note.pause)) {
+          if (!started || players.size !== 1 || anotherPlayback(task)) return;
+          const [media] = players;
+          const url = source(media);
+          if (!media.isConnected && isPlaying(media) && url) return finish(null, url, media);
           return;
         }
-        if (!started) {
-          const play = button(row, PLAY);
-          if (!play) return;
-          const chat = document.getElementById('main');
-          if (Array.from(chat.querySelectorAll(PAUSE)).some((control) => !row.contains(control))) {
-            return finish(new Error('请先暂停另一条语音，再翻译这条。'));
+        if (started) return;
+        const play = note.play && row.contains(note.play) ? note.play : null;
+        const download = !requestedLoad && task.messageId && note.download && row.contains(note.download) ? note.download : null;
+        if (!play && !download) return;
+        if (anotherPlayback(task)) return finish(new Error('请先暂停另一条语音，再翻译这条。'));
+        try {
+          if (play) {
+            started = true;
+            tryPlay(play, players);
+          } else {
+            requestedLoad = true;
+            download.click();
           }
-          started = true;
-          play.click();
+          queueMicrotask(inspect);
+        } catch {
+          finish(new Error(RETRY_PLAY));
         }
       }
 
-      if (typeof original === 'function') HTMLMediaElement.prototype.play = wrapped;
-      document.addEventListener('play', observe, true);
-      signal.addEventListener('abort', cancel, { once: true });
-      const timer = setTimeout(() => finish(new Error('没能读取这条语音，请先播放一下再重试。')), 12000);
+      const timer = setTimeout(() => finish(new Error(RETRY_PLAY)), PLAYER_TIMEOUT);
       const interval = setInterval(inspect, 75);
+      signal.addEventListener('abort', cancel, { once: true });
       inspect();
     });
   }
@@ -158,13 +175,14 @@
   async function read(task) {
     try {
       const { url, stopPlayback } = await findVoiceSource(task);
-      const data = await readBlob(url, task.controller.signal, stopPlayback);
-      if (active === task && attached(task)) {
+      const data = await readBlob(url, task.signal, stopPlayback);
+      if (active === task && describeTask(task)) {
         window.postMessage({ type: 'wac:audio-result', id: task.id, ...data }, location.origin, [data.audio]);
       }
     } catch (error) {
       if (active === task && attached(task)) {
-        window.postMessage({ type: 'wac:audio-result', id: task.id, error: error?.message || '无法读取这条语音。' }, location.origin);
+        const detail = error?.name === 'TimeoutError' || error instanceof TypeError ? RETRY_PLAY : error?.message || RETRY_PLAY;
+        window.postMessage({ type: 'wac:audio-result', id: task.id, error: detail }, location.origin);
       }
     } finally {
       if (active === task) active = null;
@@ -174,16 +192,25 @@
   window.addEventListener('message', (event) => {
     const data = event.data;
     if (event.source !== window || event.origin !== location.origin ||
-        typeof data?.id !== 'string' || !/^[a-f\d-]{36}$/i.test(data.id)) return;
+        typeof data?.id !== 'string' || !REQUEST_ID.test(data.id)) return;
     if (data.type === 'wac:audio-cancel' && active?.id === data.id) {
       active.controller.abort();
       return;
     }
     if (data.type !== 'wac:audio-read' || active?.id === data.id) return;
-    const row = document.querySelector(`#main [data-wac-voice-request="${data.id}"]`);
+    const main = document.getElementById('main');
+    const row = main?.querySelector(`[data-wac-voice-request="${data.id}"]`);
     if (!row) return;
+    const descriptor = voiceDom.describe(row);
+    if (!sameRow(descriptor, row)) {
+      window.postMessage({ type: 'wac:audio-result', id: data.id, error: RETRY_PLAY }, location.origin);
+      return;
+    }
     active?.controller.abort();
-    active = { id: data.id, row, messageId: messageNode(row)?.getAttribute('data-id'), controller: new AbortController() };
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(READ_TIMEOUT)]);
+    active = { id: data.id, row, main, messageId: voiceDom.messageId(row), anchor: descriptor.anchor,
+      bubble: descriptor.bubble, controller, signal };
     read(active);
   });
 })();
