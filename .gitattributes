@@ -1,0 +1,5 @@
+speech/runtime/asr.js -text -diff
+speech/runtime/opus.js -text -diff
+speech/runtime/ort-wasm-simd-threaded.mjs -text -diff
+*.wasm binary
+*.tgz binary

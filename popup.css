@@ -1,0 +1,8 @@
+:root { color-scheme: light dark; }
+body { box-sizing: border-box; width: 306px; margin: 0; padding: 16px; font: 13px/1.55 system-ui, sans-serif; }
+h1 { margin: 0 0 11px; font-size: 17px; line-height: 1.35; }
+.switch { display: flex; align-items: center; gap: 8px; font-weight: 650; }
+input { width: 16px; height: 16px; accent-color: #187a65; }
+p { margin: 11px 0 0; }
+.privacy { padding-top: 9px; border-top: 1px solid #8886; color: GrayText; }
+#status { min-height: 1.55em; font-weight: 600; }

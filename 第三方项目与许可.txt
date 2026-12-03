@@ -1,0 +1,16 @@
+本版本整合了以下项目的实现思路，并对消息定位、回复预览、语音和翻译流程做了适配。
+
+来信和回复
+ZerexaNet/whatsapp-translator，基于 4ca6920 版本参考其 WhatsApp Web 消息和输入框工作流。
+https://github.com/ZerexaNet/whatsapp-translator
+许可：Apache 2.0，见 LICENSE-ZerexaNet.txt。
+
+浏览器内语音转写
+RobertoReale/Voice-Message-Transcriber，基于 60161ff 版本参考其本地 Whisper 方案与浏览器打包方式。
+https://github.com/RobertoReale/Voice-Message-Transcriber
+许可：MIT，见 LICENSE-RobertoReale.txt。运行时和模型各自的许可见 speech 目录及模型发布页。
+
+Google 网页翻译
+xtars7/facebook-chinese-translator，参考其无需 API 密钥的 Google 网页翻译接入。
+https://github.com/xtars7/facebook-chinese-translator
+许可：MIT，见 LICENSE-xtars7.txt。

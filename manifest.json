@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "WhatsApp 网页翻译助手",
+  "version": "1.0.0",
+  "description": "在 WhatsApp Web 对照阅读中文译文、翻译回复和收到的语音。",
+  "minimum_chrome_version": "135",
+  "permissions": ["storage", "offscreen"],
+  "host_permissions": [
+    "https://translate.googleapis.com/*",
+    "https://huggingface.co/*",
+    "https://*.huggingface.co/*",
+    "https://*.hf.co/*"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+  },
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "WhatsApp 网页翻译助手", "default_popup": "popup.html" },
+  "content_scripts": [
+    {
+      "matches": ["https://web.whatsapp.com/*"],
+      "js": ["voice-media.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://web.whatsapp.com/*"],
+      "js": ["chat.js", "voice.js"],
+      "css": ["chat.css", "voice.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}
