@@ -1,0 +1,16 @@
+{
+  "name": "wa-combined-speech",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "3.8.1",
+    "ogg-opus-decoder": "1.7.5"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}
